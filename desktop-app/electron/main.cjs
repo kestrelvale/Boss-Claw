@@ -3023,7 +3023,29 @@ safeHandle('jc:boss-login', async () => {
       Object.entries(WEBVIEW_AUTH_COOKIE_HINTS).map(([pf, hints]) => [pf, hasAuth(pf, hints)]),
     );
     const wt2 = all.find((c) => c.name === 'wt2');
-    return { loggedIn: Boolean(wt2 && wt2.value), cookie: Boolean(wt2), platforms };
+    // ── 三态判定（问题 A3：wt2 假阳性）──────────────────────────────────────
+    // 旧实现只看「wt2 cookie 在不在」，两个反例让它必然说谎：
+    //   ① 服务端已作废的 wt2 仍是本地有效 cookie（未到 expirationDate）→ 显示已登录、投递全失败；
+    //   ② 桥侧操作已明确回过 code=31（未登录）→ cookie 还在，却继续显示已登录，用户以为不用重扫。
+    // 现在按证据强度分级：
+    //   logged_in        仅当「cookie 存在 + 未过期 + 最近没有 code=31 记录」
+    //   login_expired    cookie 存在但已过期 / 最近一次操作被判未登录（需重新扫码）
+    //   logged_out       没有 wt2
+    const nowSec = Date.now() / 1000;
+    const cookieExpired = Boolean(wt2 && wt2.expirationDate && wt2.expirationDate > 0 && wt2.expirationDate < nowSec);
+    const stale = readLoginStale();
+    let state = 'logged_out';
+    if (wt2 && wt2.value) state = cookieExpired || stale ? 'login_expired' : 'logged_in';
+    if (state === 'login_expired' && !stale) writeLoginStale('登录 cookie 已过期');
+    return {
+      loggedIn: state === 'logged_in',
+      state,
+      cookie: Boolean(wt2),
+      cookieExpired,
+      staleAt: stale ? stale.at : null,
+      staleReason: stale ? stale.reason : null,
+      platforms,
+    };
   } catch (e) {
     return { loggedIn: false, error: String((e && e.message) || e) };
   }
