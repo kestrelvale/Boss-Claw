@@ -18,6 +18,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { CONTROL_BRIDGE_FILES } from '../src/context.mjs';
 
 /**
  * 执行桥路径断言；返回失败项数（0 = 通过）。供 selftest.mjs 复用（不打印逐项 ✅ 以外的汇总噪声）。
@@ -25,11 +26,13 @@ import path from 'node:path';
  */
 export async function runBridgePath() {
   const tmpFile = path.join(os.tmpdir(), 'bossclaw-control-bridge.json');
-  const userDataFile = path.join(
-    process.env.APPDATA || path.join(os.homedir(), 'AppData', 'Roaming'),
-    'BossClaw',
-    'control-bridge.json'
-  );
+  // userData 候选以 context.mjs 为准（mac = ~/Library/Application Support，win = %APPDATA%），
+  // 不在测试里重算平台路径，否则 mac/linux 上必定误报。
+  const userDataFile = CONTROL_BRIDGE_FILES.find((f) => f !== path.join(os.tmpdir(), 'bossclaw-control-bridge.json'));
+  // 隔离：绝不在真实 userData 上写/删（那里可能是正在运行的实例的桥信息文件）。
+  // 用一对临时候选跑查找逻辑，真实路径只做结构断言。
+  const fakeUserDataFile = path.join(os.tmpdir(), 'bossclaw-test-userdata', 'control-bridge.json');
+  const candidates = [fakeUserDataFile, tmpFile];
 
   let pass = 0;
   const failures = [];
@@ -47,7 +50,7 @@ export async function runBridgePath() {
 
   // ---- 备份真实文件（如有），保证测试后可还原 ----
   const backups = new Map();
-  for (const f of [tmpFile, userDataFile]) {
+  for (const f of [tmpFile, fakeUserDataFile]) {
     backups.set(f, fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : null);
   }
   function restore() {
@@ -73,10 +76,10 @@ export async function runBridgePath() {
     check('CONTROL_BRIDGE_FILE = 首个候选', ctx.CONTROL_BRIDGE_FILE, files[0]);
 
     // ---- 2/3. 仅 tmpdir 有文件 → 仍能命中，且 infoFile 指向它 ----
-    fs.rmSync(userDataFile, { force: true });
+    fs.rmSync(fakeUserDataFile, { force: true });
     fs.mkdirSync(path.dirname(tmpFile), { recursive: true });
     fs.writeFileSync(tmpFile, JSON.stringify({ port: 17699, token: 'tok-tmp', pid: process.pid, startedAt: Date.now() }));
-    const found = await ctx.readControlBridgeInfo();
+    const found = await ctx.readControlBridgeInfo(candidates);
     check('仅 tmpdir 有文件时能找到桥（#66 核心）', !!found, true);
     check('命中的是 tmpdir 那份', found && found.port, 17699);
     check('infoFile 指出实际命中路径', found && found.infoFile, tmpFile);
@@ -89,12 +92,12 @@ export async function runBridgePath() {
 
     // ---- 5. 全部候选不存在 → null ----
     fs.rmSync(tmpFile, { force: true });
-    fs.rmSync(userDataFile, { force: true });
-    check('全部候选缺失时返回 null', await ctx.readControlBridgeInfo(), null);
+    fs.rmSync(fakeUserDataFile, { force: true });
+    check('全部候选缺失时返回 null', await ctx.readControlBridgeInfo(candidates), null);
 
     // ---- 6. 文件存在但字段不全 → 视为无效，继续向后找 ----
     fs.writeFileSync(tmpFile, JSON.stringify({ port: 17699 })); // 缺 token
-    check('缺 token 的文件不算命中', await ctx.readControlBridgeInfo(), null);
+    check('缺 token 的文件不算命中', await ctx.readControlBridgeInfo(candidates), null);
   } finally {
     restore();
   }

@@ -5,7 +5,8 @@
 
 - **零依赖**：只用 Node 内置模块实现 JSON-RPC / stdio 协议，不需要 `npm install`，不会因依赖问题启动失败。
 - **传输**：stdio（标准 MCP 传输）。
-- **9 个工具**，分 3 组：运行控制（3）/ 应用控制（2）/ agent 代答（4）。只面向「控制已安装应用」，不提供任何测试/开发类能力。
+- **18 个工具**，分 4 组：运行控制（3）/ 应用控制（2）/ **外部可控通道 ops（9）** / agent 代答（4）。只面向「控制已安装应用」，不提供任何测试/开发类能力。
+- **入参严格校验 + 统一错误结构**：每个工具都有 `additionalProperties:false` 的 JSON Schema，运行时校验；非法入参一律 `{ ok:false, error:{ code, message, detail? } }`。破坏性操作（发送 / 投递 / 改执行模式）必须显式 `confirm:true`，否则 `CONFIRM_REQUIRED` 且不执行（错误码见 §8）。
 - **单向链路**：仅外部 agent → MCP → 应用（启动 / 状态 / 白名单动作）。应用内 AI 在未配置 API Key 时，若 agent 在线则交 **agent 代答**（见 §4），否则走**本地规则**兜底。
 
 ---
@@ -48,6 +49,7 @@
 ```bash
 cd mcp/bossclaw-mcp
 node test/selftest.mjs          # 协议 + 工具自检（不需要应用在运行）
+node test/selftest-ops.mjs      # 外部可控通道：schema 拒绝 / confirm 门禁 / 错误结构 / 工具清单（纯 mock，不依赖 Electron）
 node test/whitelist-parity.mjs  # MCP 动作清单 ↔ 渲染层白名单一致性守卫
 node test/bridge-path.mjs       # 桥信息文件多路径解析断言
 node test/bridge-e2e.mjs        # 全链路（自动起一个隔离实例，会跑一次 Electron）
@@ -77,7 +79,7 @@ node test/bridge-e2e.mjs        # 全链路（自动起一个隔离实例，会�
 | 工具 | 用途 |
 | --- | --- |
 | `bossclaw_app_state` | **实时**状态（内存 store）：路由 / 主题 / 引擎开关 / 完整 config / 队列统计 / 定时任务 / 自动沟通运行态 / 日志尾部，支持 `path` 裁剪与 `includeEngine` |
-| `bossclaw_app_action` | 白名单动作（见下）+ `screenshot` 截图（返回 PNG 图片内容块，agent 能「看见」界面） |
+| `bossclaw_app_action` | 白名单动作（见下）+ `screenshot` 截图（返回 PNG 图片内容块，agent 能「看见」界面）。**发送类动作必须带 `confirm:true`**：`deliverySendNow`、`autochatStart`、`autochatStep`、`pendingApprove`、`autochatWatch{on:true}` |
 
 `bossclaw_app_action` 支持的动作：
 
@@ -100,7 +102,39 @@ node test/bridge-e2e.mjs        # 全链路（自动起一个隔离实例，会�
 | 数据统计导出（**只读**） | `statsExport{range?:"7d"\|"30d"\|"all", kind?:"summary"\|"detail"\|"report"}`（与统计页同源口径，返回 `filename` + `content` 文本；**不落盘、不弹保存对话框** —— 落盘必须由人工在应用内完成，因为导出硬契约要求每次由用户自选位置；`detail` 已剔除 `chatUrl`/`encryptUserId`/招呼语正文） |
 | 主进程 | `focusWindow`、`minimize`、`maximize`、`windowState`、`reloadRenderer`、`openDevTools`、`screenshot` |
 
-### 2.3 agent 代答（agent，需控制桥）
+### 2.3 外部可控通道（ops，需控制桥）
+
+面向「外部系统远程操作应用」的最小闭环：读状态 / 触发核心操作 / 取日志 / 查改配置。全部经控制桥的 `/state`、`/action` 与主程序通信，**不直接读写 userData，也不改动渲染层内部状态**。
+
+| 工具 | 作用 | 入参 | 破坏性 |
+| --- | --- | --- | --- |
+| `bossclaw_state` | 一次拿全：登录态 / 引擎状态 / 投递与跟聊监听运行态 / 队列长度与分状态计数 / 最近错误 / 配置摘要 / 安全上限 | `includeLogs?`(bool,默认 true)、`logLimit?`(1-20)、`logLevel?`(info/warn/error/success) | 否（只读） |
+| `bossclaw_delivery_start` | 开始批量投递（后台自动沟通，真实发送招呼语） | `platforms?`(boss/liepin/zhaopin/job51 数组 1-4)、`maxCount?`(1-200)、`confirm`(必须 true) | **是**（真实发送） |
+| `bossclaw_delivery_stop` | 停止批量投递（幂等，未运行也算成功） | 无 | 否 |
+| `bossclaw_autochat_watch` | 跟聊监听开关：查状态 / 开 / 关 | `on?`(status/on/off，默认 status)、`confirm`(on=on 时必须 true) | **开监听时是** |
+| `bossclaw_patrol` | 触发一次巡检：探测 camoufox / cloak 引擎可用性 + 回报队列与冷却 | 无 | 否（只探测） |
+| `bossclaw_collect_trigger` | 触发一次采集：控制桥无专用采集动作，走 `uiClick` 点工作台采集按钮（**尽力而为，见 §9**） | `label?`(按钮文案子串，默认「采集」) | 否 |
+| `bossclaw_logs` | 最近 N 条运行日志 / 聊天日志，可按 level 过滤 | `source?`(run/chat/both)、`limit?`(1-500)、`level?`(info/warn/error/success/stage) | 否（只读） |
+| `bossclaw_config_get` | 读 settings.config（apiKey 已由桥掩码）+ 白名单 / 受保护字段清单 | `keys?`(字段名数组 ≤64) | 否（只读） |
+| `bossclaw_config_update` | 按白名单改配置；`executionMode` 受保护（只能用户在设置页改） | `patch`(见下)、`confirm?`(含 executionMode 时必须 true) | **改 executionMode 时是**（且仍被拒） |
+
+`bossclaw_config_update.patch` 白名单（超出即 `INVALID_ARGS`）：
+
+| 字段 | 类型 / 边界 | 依据 |
+| --- | --- | --- |
+| `maxActionsPerMinute` | integer 1-8 | `desktop-app/src/lib/bossclaw/limits.ts` 的 `MAX_ACTIONS_PER_MINUTE: 8` |
+| `betweenJobsSeconds` | integer 15-3600 | `MIN_BETWEEN_JOBS_MS: 15_000` |
+| `attachmentDelaySeconds` | integer 0-600 | — |
+| `analysisConcurrency` | integer 1-8 | — |
+| `listAutoScroll` | boolean | — |
+| `collectSpeedMs` | integer 200-10000 | — |
+| `maxJobsPerRun` | integer 1-100 | — |
+| `chatWatch.replyUnmatched` | boolean（与现有 chatWatch 合并，不覆盖其它子字段） | — |
+| `executionMode` | auto / review —— **受保护**，带 confirm 也只返回 `CONFIG_FIELD_PROTECTED` | `controlRuntime.ts` 的 `CONFIG_DENY` |
+
+---
+
+### 2.4 agent 代答（agent，需控制桥）
 
 应用**未配置 AI API Key** 时，它内部的 AI 能力（岗位分析 / 职业画像 / 打招呼语 / 定制简历）会等外部 agent 用自有模型作答。链路仍是单向的：应用把提示词放进本地待答队列，agent 领走再回填（详见 §4）。
 
@@ -244,6 +278,16 @@ MCP 不提供「应用未运行时」的离线文件 / 快照诊断——安装�
 4) bossclaw_app_action { screenshot }   让 agent 看见界面
 5) bossclaw_app_action { navigate / pauseDelivery / … }   驱动应用
 6) bossclaw_agent_tasks → bossclaw_agent_submit   应用未配置 API Key 时接管其 AI 生成（见 §4）
+
+外部系统远程操作（ops 组）：
+7) bossclaw_state                                一屏拿全：登录态 / 运行中任务 / 队列 / 最近错误 / 配置摘要
+8) bossclaw_delivery_start { confirm: true }     开始批量投递（真实发送；需用户已开全自动）
+   bossclaw_delivery_stop                        停止投递
+   bossclaw_autochat_watch { on: "on", confirm: true }   开/关跟聊监听
+   bossclaw_patrol                               触发一次引擎巡检
+   bossclaw_collect_trigger                      触发一次采集（依赖工作台按钮可见）
+9) bossclaw_logs { source: "chat", level: "error", limit: 50 }   取日志
+10) bossclaw_config_get / bossclaw_config_update { patch: { maxActionsPerMinute: 4 } }   查改配置（白名单）
 ```
 
 ---
@@ -258,9 +302,16 @@ mcp/bossclaw-mcp/
 │   ├── context.mjs             路径解析（含已安装版应用自动探测）、进程执行器（env 清理 + 超时）、控制桥客户端
 │   ├── procs.mjs               进程探测（CIM 命令行匹配，避免误伤其它 Electron 应用）
 │   ├── schema.mjs              JSON Schema 片段助手 + 工具注解
-│   └── tools/                  runtime / control / agent + index.mjs
+│   ├── validate.mjs            JSON Schema 子集校验 + 统一错误/成功结果
+│   └── tools/
+│       ├── runtime.mjs         运行控制（启动/停止/状态）
+│       ├── control.mjs         应用控制（/state、/action 白名单）
+│       ├── ops.mjs             外部可控通道（状态/核心操作/日志/配置，9 个工具）
+│       ├── agent.mjs           agent 代答
+│       └── index.mjs           注册 + wrapTool（schema 校验 → confirm 门禁 → 异常兜底 → 统一结果）
 └── test/
     ├── selftest.mjs            协议 + 工具自检
+    ├── selftest-ops.mjs        ops 通道纯函数自检（mock 桥，158 项断言）
     ├── whitelist-parity.mjs    MCP 动作清单 ↔ 渲染层白名单一致性守卫
     ├── bridge-path.mjs         桥信息文件多路径解析断言
     ├── bridge-e2e.mjs          全链路端到端（隔离实例，含 HOME 隔离与备份兜底）
@@ -290,3 +341,49 @@ desktop-app/
 - 应用内 AI 未配置 API Key 时：agent 在线（最近 90s 内调用过 `bossclaw_agent_tasks`）则交给 agent 代答；否则回落本地规则。
   因此无密钥时 `bossclaw_app_action` 的 AI 动作既可能是 agent 代答结果、也可能是本地结果，取决于当时有没有心跳；
   具体来源可在日志与 `bossclaw_app_state.agentAnswer` 里看到。
+
+---
+
+## 8. 错误结构与错误码
+
+所有工具（含旧的 runtime / control / agent 组）的执行结果都由 `src/tools/index.mjs` 的 `wrapTool()` 归一，**成功**为 `data.ok = true`，**失败**一律：
+
+```json
+{ "ok": false, "error": { "code": "CONFIRM_REQUIRED", "message": "bossclaw_delivery_start 是破坏性操作，必须在入参中显式传 confirm:true", "detail": { "tool": "bossclaw_delivery_start", "requiresConfirm": true } } }
+```
+
+同内容同时出现在 MCP 的 `content[0].text`（`[CODE] message` 形式，便于模型阅读）与 `structuredContent`，且 `isError: true`。
+
+| 错误码 | 触发条件 | 是否已执行 |
+| --- | --- | --- |
+| `INVALID_ARGS` | 入参不符 schema：缺必填、类型错、越界、枚举外、出现 schema 未声明的字段（`additionalProperties:false`）。`detail.errors` 给出逐项 `{path, message}` | **否**（校验在 handler 之前） |
+| `CONFIRM_REQUIRED` | 破坏性工具缺 `confirm:true`：`bossclaw_delivery_start`、`bossclaw_autochat_watch{on:"on"}`、含 `executionMode` 的 `bossclaw_config_update`，以及 `bossclaw_app_action` 的发送类动作（`deliverySendNow` / `autochatStart` / `autochatStep` / `pendingApprove` / `autochatWatch{on:true}`） | **否**（门禁在 handler 之前，不会打到控制桥） |
+| `BRIDGE_UNAVAILABLE` | 控制桥未开启 / 应用未运行 / info 文件失效 / token 不匹配(401) / HTTP 非 2xx / 连接失败。`detail.status` + `detail.hint` | 否 |
+| `APP_REFUSED` | 请求已到应用，但渲染层返回 `applied:false`：未开全自动、冷却期、无职业画像、无合格岗位、patchConfig 无可应用字段…原始原因在 `message`，应用附加信息在 `detail.next` | **是**（到达应用后被它自己拒绝，无副作用或仅只读） |
+| `CONFIG_FIELD_PROTECTED` | 配置更新点了受保护字段（`executionMode`），即使带 `confirm:true` 也拒绝 | **否** |
+| `UI_TARGET_NOT_FOUND` | `bossclaw_collect_trigger` 的 `uiClick` 没匹配到「采集」按钮（当前页不是工作台 / 按钮不可见） | 否（没点到任何东西） |
+| `TOOL_ERROR` | handler 未预期异常兜底（不向 MCP 客户端抛未捕获异常），`detail.tool` 指明工具 | 未知 |
+
+> 注意：控制桥对「应用主动拒绝」仍回 HTTP 200 + `ok:true`（`desktop-app/electron/control-bridge.cjs:299-303`），所以 MCP 侧必须再看 `applied`——这一步在 `src/tools/ops.mjs` 的 `refused()` 里做，不做就会被当成成功。
+
+---
+
+## 9. 外部通道缺口（未打通，如实记录，不伪造）
+
+| # | 缺口 | 影响 | 证据（文件:行号） |
+| --- | --- | --- | --- |
+| 1 | **没有「触发一次采集」的专用动作**。采集由渲染层 `useScheduleStore.collectRequest` 驱动，控制桥 handlers 里没有写入它的动作 | MCP 只能 `uiClick` 点按钮尽力而为；非工作台页 / 按钮不可见时返回 `UI_TARGET_NOT_FOUND` | `desktop-app/src/lib/controlRuntime.ts:186-1036`（动作全表，无采集项）；`desktop-app/src/store/useScheduleStore.ts:36-57,81`；`desktop-app/src/pages/Workbench.tsx:1938-1945,2906-2914` |
+| 2 | **没有「单次业务巡检」动作**。只有引擎可用性探测 + 常驻跟聊监听 | `bossclaw_patrol` 只报引擎与队列，不驱动一次完整巡检轮次 | `controlRuntime.ts:320-326`（engineStatus）；`camoufox/camoufox_server.py:1621-1720`（mode=check 只在应用内部调用） |
+| 3 | **`/state` 快照没有 `watchRunning`** | `bossclaw_state` 必须额外打一次 `autochatWatch`（只读分支）才能报跟聊监听态，该调用失败时 `watchRunning=null` | `controlRuntime.ts:167`（autochat 只有 chatRunning/activeChatId/progress）；`controlRuntime.ts:684-689` |
+| 4 | **运行日志只能拿到最近 20 条**。`/state` 快照只带 `slice(-20)`；`appDataFull` 的 sections 白名单没有 `logs` 段 | `bossclaw_logs{source:"run"}` 上限 20 条（返回 `cappedBy:20`），要更多只能读应用内日志面板 | `controlRuntime.ts:163-164`；`controlRuntime.ts:765-804`（白名单键，仅 chatLogs） |
+| 5 | **`executionMode` 外部不可改**。`CONFIG_DENY` 跳过它；`deliverySetMode` 恒拒绝 | 外部系统无法把应用切到全自动，必须先由人在设置页切换 | `controlRuntime.ts:76-88`（CONFIG_DENY）；`controlRuntime.ts:515-526`（deliverySetMode） |
+| 6 | **投递 / 开启监听前置条件依赖人工**：真实发送要求 `executionMode==='auto'`，且受冷却期与职业画像约束 | `bossclaw_delivery_start` / `{on:"on"}` 在未开全自动或冷却期会返回 `APP_REFUSED` | `controlRuntime.ts:673-675`（autochatStart 全自动护栏）；`controlRuntime.ts:684-699`（watch 需画像 + 非冷却） |
+| 7 | **MCP 侧完全被动**：应用无法主动推送，只有单向 HTTP 请求/响应 | 状态与日志只能轮询（无事件流 / 订阅），实时性受调用间隔限制 | `desktop-app/electron/control-bridge.cjs:285`（注释明示「单向链路」）；`controlRuntime.ts:1042-1053` |
+| 8 | **依赖应用已运行且控制桥已开启** | 裸 `electron .` / 打包版默认关闭控制桥；MCP 必须先 `bossclaw_app_start` 或用 `BOSSCLAW_CONTROL=1` 启动，否则一律 `BRIDGE_UNAVAILABLE` | `control-bridge.cjs:260-283` 路由；`electron/main.cjs:3472-3484`（仅按 enablement 启动）；`src/context.mjs` 的 `controlCall`（无 info → unavailable） |
+| 9 | **需要同一 userData + 桥 token**。info 文件含 port/token，权限 0600；MCP 与主程序必须指向同一 userData | userData 不一致（`BOSSCLAW_USERDATA` 不同）→ 读不到 info → `BRIDGE_UNAVAILABLE`；token 不符 → 401 | `control-bridge.cjs:272`（常量时间 token 比较）；`control-bridge.cjs:320-335`（info 落盘，mode 0600） |
+| 10 | **日志只在内存**（运行日志/聊天日志各 500 条上限） | 应用重启即丢，MCP 拿不到历史；也无法分页回读 | `desktop-app/src/store/useRuntimeLogsStore.ts:63-66,80` |
+| 11 | **配置只写渲染层 localStorage**，主进程无从知晓 | `bossclaw_config_update` 改完立即对 UI 生效（同一 store），但主进程侧的引擎参数、以及任何「读 userData 配置文件」的外部消费者看不到；不同实例（隔离 userData）之间也不共享 | `desktop-app/src/store/useSettingsStore.ts:63-67`（persist）、`:157`（`name: 'bossclaw-settings-v2'`）；`desktop-app/electron/main.cjs:2143`（注释：渲染层 localStorage 主进程无从知晓）；`controlRuntime.ts:238-259`（patchConfig 只 setConfig） |
+| 12 | `autochatStop` 只停调度，不保证中止「正在进行的单次发送 / 页面动作」 | 停止后仍可能有一次在途操作完成 | `controlRuntime.ts:701-704` |
+
+> 以上缺口都不在 `mcp/bossclaw-mcp/**` 的改动权限内（要动 `desktop-app/src` / `desktop-app/electron`），因此本轮**不修改**，只在工具返回值与本文档里显式标注。
+

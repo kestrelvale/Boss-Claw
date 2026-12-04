@@ -12,7 +12,8 @@
   },
   "scripts": {
     "start": "node bin/bossclaw-mcp.mjs",
-    "selftest": "node test/selftest.mjs"
+    "selftest": "node test/selftest.mjs && node test/selftest-ops.mjs && node test/whitelist-parity.mjs && node test/bridge-path.mjs",
+    "selftest:ops": "node test/selftest-ops.mjs"
   },
   "dependencies": {},
   "devDependencies": {}

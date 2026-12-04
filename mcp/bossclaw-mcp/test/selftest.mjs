@@ -139,7 +139,11 @@ try {
   record('缺参返回 isError', missingParam.result?.isError === true);
   // agent 代答的参数校验在进控制桥之前就应拦下（缺 id / 空 content），不依赖应用是否在跑
   const submitNoId = await rpc('tools/call', { name: 'bossclaw_agent_submit', arguments: {} });
-  record('agent_submit 缺 id 返回 isError', submitNoId.result?.isError === true && /缺少 id/.test(submitNoId.result?.content?.[0]?.text || ''));
+  // 缺必填由统一入参校验拦下（INVALID_ARGS），文案含首个字段错误，不再依赖 handler 内的手写提示
+  record(
+    'agent_submit 缺 id 返回 isError',
+    submitNoId.result?.isError === true && /INVALID_ARGS/.test(submitNoId.result?.content?.[0]?.text || '') && /id/.test(submitNoId.result?.content?.[0]?.text || '')
+  );
   const cancelNoId = await rpc('tools/call', { name: 'bossclaw_agent_cancel', arguments: {} });
   record('agent_cancel 缺 id 返回 isError', cancelNoId.result?.isError === true);
   const unknownMethod = await rpc('nonexistent/method');
