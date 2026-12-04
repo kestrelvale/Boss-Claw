@@ -968,7 +968,23 @@ safeHandle('jc:camoufox-restart', async (_event, platform) => {
 });
 
 // 渲染层调用隐身引擎桥（search/send/login），统一转发 127.0.0.1 请求
+// 出站文本校验（唯一闸门，问题 C2）：任何要发到 HR 面前的文本都必须先过这里。
+// 拦截 `[object Object]`、JSON 文本、undefined/null 字面量、未替换模板、空文本与超长文本。
+// 放在主进程而不是渲染层：渲染层有多条发送路径（跟聊、招呼语、人工发送、外部通道），只有这里全都必经。
+const { validateOutboundText } = require('./lib/outbound-text.cjs');
+
 safeHandle('jc:camoufox-call', async (_event, action, payload) => {
+  // 只有携带「要发出去的文字」的动作才校验：send（招呼语）、chat（聊天回复）、chatWatch+cmd=send（跟聊回复）
+  const sendsText = action === 'send' || action === 'chat' || (action === 'chatWatch' && payload && payload.cmd === 'send');
+  if (sendsText) {
+    const check = validateOutboundText(payload && payload.text);
+    if (!check.ok) {
+      dlog('warn', 'outbound text rejected', { action, code: check.code, message: check.message });
+      return { ok: false, code: check.code, error: check.message, rejected: true };
+    }
+    // 从对象里取出的正确文本回写给桥，避免桥侧自己再 stringify 出 [object Object]
+    payload = Object.assign({}, payload, { text: check.text });
+  }
   const python = await detectPython();
   if (!python) return { ok: false, error: '未检测到 Python 环境' };
   const env = await ensureCamoufoxDeps(python);
