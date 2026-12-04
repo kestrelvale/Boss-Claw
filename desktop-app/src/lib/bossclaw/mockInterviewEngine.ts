@@ -13,6 +13,7 @@ import { buildSchoolDisclosureRule, resolveSchoolTier } from './schoolTier';
 import { aggregateDelivery } from './mockInterviewDelivery';
 import { BANK_DIFFICULTY_LABELS, BANK_DIRECTION_LABELS, type BankCandidate } from './mockInterviewBank';
 import { skillInstructionsFor } from './skills';
+import { stageForPhase, stageSystemSuffix } from './interviewStages';
 import type { AppConfig, Profile } from './types';
 import type {
   MockAdvanceResult,
@@ -656,7 +657,9 @@ export async function advance(
   ].filter(Boolean).join('\n');
 
   try {
-    const raw = await callModel(await jsonMessages(ADVANCE_SYSTEM, user), ctx.model, {
+    // 阶段 5.2：压力难度下的追问规则由 interviewStages 注入，不改原有提示词（返回空串即原文）。
+    const advanceSystem = ADVANCE_SYSTEM + stageSystemSuffix(session.config.difficulty, stageForPhase(session.config.difficulty, 2));
+    const raw = await callModel(await jsonMessages(advanceSystem, user), ctx.model, {
       jsonMode: true,
       temperature: 0.3,
       maxTokens: 900,
