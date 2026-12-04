@@ -9,6 +9,8 @@ export { DEFAULT_MODEL_PROFILE_ID };
 // 对齐 job-claw-main\source\src\common.js 的 DEFAULTS
 export const DEFAULT_CONFIG: AppConfig = {
   executionMode: 'review',
+  // 默认只回复「匹配到已投递岗位」的会话（问题 C1）；陌生会话/黑产话术不回复
+  chatWatch: { replyUnmatched: false },
   // 每日投递目标已迁移到各平台 platforms[k].dailyTarget（多平台独立配额）
   // 每日目标默认值按平台适配：BOSS/猎聘/51Job=120，智联=100（贴合其平台侧 ~100/日 上限）；
   // 顶层字段仅作兼容读取，最终由 merge 函数下放到 platforms

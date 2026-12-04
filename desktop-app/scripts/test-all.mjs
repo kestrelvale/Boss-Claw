@@ -40,6 +40,8 @@ const SUITES = [
   'notify-reply-regression.mjs',
   // 事故 A2（20+ HR 收到 [object Object]）：主进程出站文本唯一闸门，8 类脏文本逐类钉住
   'outbound-text-regression.mjs',
+  // 问题 C1：跟聊相关性闸门（陌生会话/黑产话术不回复），顺序错结果就反
+  'relevance-gate-regression.mjs',
   // P1-5 A 层：企业工商字段解析（多排版 / 金额与日期归一 / 噪声黑名单 / 只提示不评级）
   'company-biz-regression.mjs',
   // P1-5 B/C 层：负面信号（中性词共现规则）+ AI 评级（无来源依据必须丢弃）

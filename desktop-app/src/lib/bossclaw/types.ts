@@ -80,6 +80,12 @@ export interface ImageResume {
 
 export interface AppConfig {
   executionMode: ExecutionMode;
+  /**
+   * 跟聊监听的会话相关性闸门（问题 C1）。
+   * 默认 false：只回复「能匹配到待办里已投递岗位」的会话；贷款/刷单/广告话术一律不回复。
+   * true：未匹配的会话也回复（谨慎开启 —— 等于对陌生人说话）。
+   */
+  chatWatch?: { replyUnmatched?: boolean };
   /** （已废弃，仅作旧数据兼容读取）已迁移到 platforms[k].dailyTarget（按平台独立每日目标） */
   dailyTarget: number;
   discoveryLimit: number;

@@ -28,6 +28,7 @@ import { platformEnabled, platformLabel, platformPriority, platformSupports } fr
 import { claimDelivery, isDeliveryClaimed, releaseDelivery } from '@/lib/bossclaw/deliveryLock';
 import { hrReplyConvKey, notifyHrReply } from '@/lib/notify';
 import { nextStageOnInterview } from '@/lib/bossclaw/progressStage';
+import { relevanceGate } from '@/lib/bossclaw/relevance';
 import type { PendingItem, ImageResume, JobPlatform, ProgressStage } from '@/lib/bossclaw/types';
 
 type ChatJobOutcome = 'success' | 'failed' | 'stop' | 'continue';
@@ -684,6 +685,19 @@ async function watchCycle(run: WatchRun): Promise<void> {
       if (matched?.hrRejectedAt) continue;
       if (watchHandled.get(convName) === fp) continue;
       if (matched?.hrRepliedFingerprint === fp) continue;
+
+      // 会话相关性闸门（问题 C1）：不是「HR 说话就回」。
+      // 没投过的岗位、贷款/刷单/广告话术的陌生会话一律不回；用户显式开启 replyUnmatched 才放行未匹配会话。
+      const gate = relevanceGate({
+        matched: Boolean(matched),
+        hrMessage: fp,
+        allowUnmatched: Boolean((c0 as any)?.chatWatch?.replyUnmatched),
+      });
+      if (!gate.allow) {
+        addChatLog({ level: 'info', stage: 'ai_reply', msg: `跟聊监听：跳过「${convName}」——${gate.detail}` });
+        watchHandled.set(convName, fp); // 记已处理，避免每轮重复判定刷日志
+        continue;
+      }
 
       const reply = await generateReply({
         hrMessage: fp,
