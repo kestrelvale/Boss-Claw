@@ -1,0 +1,99 @@
+#!/bin/bash
+# bossclaw —— 命令行驱动 BossClaw 桌面应用（走应用内控制桥 127.0.0.1:17650）
+#
+# 前提：应用以 `--control-bridge` 启动（双击 ./start-bossclaw.command 即可）。
+# 不需要 OpenClaw，不需要任何额外安装。
+#
+#   ./bossclaw up                     带控制桥启动应用（等价双击 start-bossclaw.command）
+#   ./bossclaw quit                   退出正在运行的应用实例
+#   ./bossclaw status                 桥是否活着（/health）
+#   ./bossclaw actions                列出全部可用动作
+#   ./bossclaw call <action> '<json>' 直接调一个动作，params 为 JSON
+#   ./bossclaw profile                读当前职业画像
+#   ./bossclaw set-profile p.json     用 JSON 文件整体覆盖职业画像
+#   ./bossclaw state                  读应用实时状态
+#   ./bossclaw deliver start '<json>' | deliver stop   批量投递 开始/停止
+#   ./bossclaw watch status|on|off    跟聊监听 状态/开/关
+#   ./bossclaw patrol                 引擎巡检（engineStatus）
+#   ./bossclaw collect [按钮名]        点采集按钮（默认「采集」）
+#   ./bossclaw logs [N]               聊天日志尾部（默认 20 条）
+#   ./bossclaw config get | config set <key> <value>   读/改配置（值自动转 bool/number）
+#
+# 端口/令牌来源（按优先级）：$BOSSCLAW_CONTROL_PORT / $BOSSCLAW_CONTROL_TOKEN
+#   → $BOSSCLAW_CONTROL_BRIDGE_FILE → <userData>/control-bridge.json → $TMPDIR/bossclaw-control-bridge.json
+set -euo pipefail
+
+PORT="${BOSSCLAW_CONTROL_PORT:-17650}"
+TOKEN="${BOSSCLAW_CONTROL_TOKEN:-}"
+INFO="${BOSSCLAW_CONTROL_BRIDGE_FILE:-$HOME/Library/Application Support/BossClaw/control-bridge.json}"
+[ -f "$INFO" ] || INFO="${TMPDIR:-/tmp}/bossclaw-control-bridge.json"
+
+# 显式给了 PORT+TOKEN 就不必读 info 文件；否则优先 source 桥写的 .env（零解析开销），
+# 兼容旧版本没有 .env 的情况再回落 python 解析 JSON。
+if [ -z "${BOSSCLAW_CONTROL_TOKEN:-}" ] && [ -f "$INFO.env" ]; then
+  . "$INFO.env"
+  PORT="${BOSSCLAW_CONTROL_PORT:-$PORT}"
+  TOKEN="${BOSSCLAW_CONTROL_TOKEN:-}"
+fi
+if [ -z "${BOSSCLAW_CONTROL_TOKEN:-}" ] && [ -f "$INFO" ]; then
+  eval "$(python3 - "$INFO" <<'PY'
+import json,sys
+d=json.load(open(sys.argv[1]))
+p=d.get('port'); t=d.get('token')
+print(f"PORT={p or 17650}")
+if t: print("TOKEN='" + t + "'")
+PY
+)"
+fi
+
+BASE="http://127.0.0.1:${PORT}"
+H=(-H 'content-type: application/json' -H "x-bossclaw-token: ${TOKEN}")
+
+case "${1:-help}" in
+  up)      exec "$(dirname "$0")/start-bossclaw.command" ${2:-} ;;
+  quit)    curl -sS -m 5 "${BASE}/health" | python3 -c "import sys,json;print(json.load(sys.stdin)['pid'])" \
+             | xargs -I{} kill -TERM {} && echo "已请求退出（pid {}）" ;;
+  status)  curl -sS -m 5 "${BASE}/health"; echo ;;
+  state)   curl -sS -m 30 -X GET "${BASE}/state" -H "x-bossclaw-token: ${TOKEN}" ;;
+  actions) curl -sS -m 10 -X POST "${BASE}/action" "${H[@]}" -d '{"action":"__list__","params":{}}' \
+             | python3 -c "import sys,json;print(json.load(sys.stdin).get('message','').split('（可用：')[-1].rstrip('）'))" ;;
+  call)    curl -sS -m 60 -X POST "${BASE}/action" "${H[@]}" \
+             -d "{\"action\":\"${2:?用法: bossclaw call <action> '<json params>'}\",\"params\":${3:-{\}}}" ;;
+  profile) curl -sS -m 30 -X POST "${BASE}/action" "${H[@]}" \
+             -d '{"action":"appDataFull","params":{"sections":["profile"]}}' \
+             | python3 -c "import sys,json;d=json.load(sys.stdin);d=d.get('next') or d.get('data') or d;print(json.dumps(d['sections']['profile']['value'],ensure_ascii=False,indent=2))" ;;
+  set-profile)
+    curl -sS -m 60 -X POST "${BASE}/action" "${H[@]}" \
+      -d "{\"action\":\"dataSetProfile\",\"params\":{\"profile\":$(cat "${2:?用法: bossclaw set-profile <profile.json>}")}}"; echo ;;
+  deliver)
+    case "${2:-}" in
+      start) curl -sS -m 60 -X POST "${BASE}/action" "${H[@]}" -d "{\"action\":\"autochatStart\",\"params\":${3:-{\}}}"; echo ;;
+      stop)  curl -sS -m 60 -X POST "${BASE}/action" "${H[@]}" -d '{"action":"autochatStop","params":{}}'; echo ;;
+      *) echo "用法: bossclaw deliver start '<json>' | bossclaw deliver stop" >&2; exit 3 ;;
+    esac ;;
+  watch)
+    case "${2:-status}" in
+      status) curl -sS -m 30 -X POST "${BASE}/action" "${H[@]}" -d '{"action":"autochatWatch","params":{}}'; echo ;;
+      on)     curl -sS -m 60 -X POST "${BASE}/action" "${H[@]}" -d '{"action":"autochatWatch","params":{"on":true}}'; echo ;;
+      off)    curl -sS -m 30 -X POST "${BASE}/action" "${H[@]}" -d '{"action":"autochatWatch","params":{"on":false}}'; echo ;;
+      *) echo "用法: bossclaw watch status|on|off" >&2; exit 3 ;;
+    esac ;;
+  patrol)  curl -sS -m 30 -X POST "${BASE}/action" "${H[@]}" -d '{"action":"engineStatus","params":{}}'; echo ;;
+  collect) curl -sS -m 60 -X POST "${BASE}/action" "${H[@]}" -d "{\"action\":\"uiClick\",\"params\":{\"scope\":\"app\",\"label\":\"${2:-采集}\",\"index\":0}}"; echo ;;
+  logs)    curl -sS -m 30 -X POST "${BASE}/action" "${H[@]}" -d "{\"action\":\"appDataFull\",\"params\":{\"sections\":[\"chatLogs\"],\"maxLogs\":${2:-20}}}"; echo ;;
+  config)
+    case "${2:-get}" in
+      get) curl -sS -m 15 -X GET "${BASE}/state" -H "x-bossclaw-token: ${TOKEN}" \
+             | python3 -c "import sys,json;d=json.load(sys.stdin);c=(((d.get('data') or {}).get('settings') or {}).get('config')) or {};print(json.dumps(c,ensure_ascii=False,indent=2))" ;;
+      set) python3 - "${3:?用法: bossclaw config set <key> <value>}" "${4:?缺 value}" "${BASE}" "${TOKEN}" <<'PY'
+import json,sys,urllib.request
+key,raw,base,token = sys.argv[1],sys.argv[2],sys.argv[3],sys.argv[4]
+v = True if raw=='true' else False if raw=='false' else (float(raw) if raw.replace('.','',1).lstrip('-').isdigit() and '.' in raw else (int(raw) if raw.lstrip('-').isdigit() else raw))
+req = urllib.request.Request(base+'/action', data=json.dumps({'action':'patchConfig','params':{'patch':{key:v}}}).encode(), headers={'content-type':'application/json','x-bossclaw-token':token})
+print(json.dumps(json.load(urllib.request.urlopen(req,timeout=30)),ensure_ascii=False))
+PY
+        ;;
+      *) echo "用法: bossclaw config get | config set <key> <value>" >&2; exit 3 ;;
+    esac ;;
+  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' ;;
+esac

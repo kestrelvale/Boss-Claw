@@ -1,0 +1,24 @@
+{
+  "samples": 15,
+  "cli": {
+    "cold_ms": 36,
+    "p50_ms": 27,
+    "p95_ms": 32,
+    "code_lines": 100,
+    "npm_deps": 0,
+    "resident_processes": 0,
+    "env_cold_ms": 27,
+    "env_p50_ms": 30,
+    "env_p95_ms": 43
+  },
+  "mcp": {
+    "cold_ms": 83,
+    "p50_ms": 5,
+    "p95_ms": 17,
+    "code_lines": 2422,
+    "npm_deps": 0,
+    "resident_processes": 1,
+    "tools": 18,
+    "state_tool": "bossclaw_state"
+  }
+}

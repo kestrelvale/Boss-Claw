@@ -328,6 +328,9 @@ function startControlBridge({ app, getWindow, log = () => {} }) {
     };
     try {
       fs.writeFileSync(infoFile, JSON.stringify(info, null, 2), { encoding: 'utf8', mode: 0o600 });
+      // 同目录再写一份 shell 可 source 的版本：命令行工具读它就不用起 python 解析 JSON，
+      // 单次调用从 ~570ms 降到 ~50ms（实测见 docs/技术/2026-12-05_CLI_vs_MCP_对比与决策.md）。
+      fs.writeFileSync(infoFile + '.env', 'BOSSCLAW_CONTROL_PORT=' + port + '\nBOSSCLAW_CONTROL_TOKEN=' + token + '\n', { encoding: 'utf8', mode: 0o600 });
     } catch (e) {
       console.error('[control-bridge] 写 info 文件失败：', e?.message || e);
     }
