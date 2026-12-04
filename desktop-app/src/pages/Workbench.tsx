@@ -32,7 +32,7 @@ import { LogConsole } from '@/components/LogConsole';
 import { rerankPending, promoteApprovedToQueue } from '@/lib/bossclaw/priority';
 import { analyzeJob, resolveQueueMinScore } from '@/lib/bossclaw/matching';
 import { fitLevelLabel } from '@/lib/bossclaw/fitLevel';
-import { isLocationExcluded } from '@/lib/bossclaw/locationFilter';
+import { isLocationExcluded, isLocationAllowed } from '@/lib/bossclaw/locationFilter';
 import { isCompanyExcluded } from '@/lib/bossclaw/companyFilter';
 import { MATCH_SCORE_COLOR } from '@/lib/bossclaw/statsAggregate';
 import { isJdKeywordExcluded } from '@/lib/bossclaw/jdKeywordFilter';
@@ -2428,6 +2428,21 @@ export default function Workbench() {
     // needsReview：已点击但没确认到「本次新增的己方气泡」——证据不足，既不能算成功，
     // 也不能当作可安全重试的失败（可能其实已发出）。保留标签与页面交人工核对，暂停引擎。
     const needsReview = domResult.payload?.needsReview === true;
+    // 可重试分类：页面级临时故障（按钮没渲染出来 / 输入框没找到）重试一次，而不是直接记账失败。
+    // 根因修复：此前 12+ 次「未找到沟通按钮」全部直接判死，把一次页面抖动记成永久失败，命中率被腰斩。
+    const transient = /未找到沟通按钮|未找到聊天输入框|页面未加载|超时/.test(errMsg);
+    const retryCount = Number(candidate.retryCount || 0);
+    if (transient && !needsReview && retryCount < 2) {
+      updatePending(candidate.id, {
+        status: 'approved_queue', error: errMsg, retryable: true, retryCount: retryCount + 1,
+      });
+      addLog('warn', `投递受挫，已重排重试（第 ${retryCount + 1} 次）：${domTitle}（${errMsg}）`);
+      if (activeTabRef.current) { webviewApi.current?.closeTab(activeTabRef.current); activeTabRef.current = null; }
+      setApplyStage(null);
+      recomputeStats();
+      if (useAppStore.getState().autoAssist) requestRunNext();
+      return;
+    }
     updatePending(candidate.id, {
       status: 'failed', error: errMsg, retryable: !needsReview,
       ...(needsReview ? { needsReview: true } : {}),
@@ -2460,7 +2475,20 @@ export default function Workbench() {
     // 不再记忆「最近点击批准的那个」：原 preferIdRef 是单值 ref，连点多个批准只会记最后一个，
     // 反而让先批准的被无理由后置，属于伪优先级，已移除。
     const ranked = rerankPending(useDataStore.getState().pending, useSettingsStore.getState().config);
-    const candidate = ranked.find((p) => p.status === 'approved_queue' && !isDeliveryClaimed(p.id, p.job?.platform));
+    // 目标城市白名单（投递前最后一道闸）：历史遗留在队列里的外地岗位在这里就地判跳过，
+    // 根因修复——此前该链路完全不看城市，外地岗位会真的被投出去。
+    const cfgLoc = useSettingsStore.getState().config;
+    for (const p of ranked) {
+      if (p.status === 'approved_queue' && !isLocationAllowed(p.job?.location, cfgLoc.targetLocations)) {
+        updatePending(p.id, {
+          status: 'skipped',
+          error: `岗位地点「${String(p.job?.location || '').trim()}」不在目标城市（${(cfgLoc.targetLocations || []).join('、')}），已跳过`,
+        });
+        addLog('warn', `已跳过外地岗位：${p.job?.title || p.id}（${String(p.job?.location || '').trim()}）`);
+      }
+    }
+    const candidate = ranked.find((p) => p.status === 'approved_queue' && !isDeliveryClaimed(p.id, p.job?.platform)
+      && isLocationAllowed(p.job?.location, cfgLoc.targetLocations));
     if (!candidate) {
       if (visualActiveRef.current || cfxActiveRef.current) return;
       if (useSettingsStore.getState().config.executionMode === 'auto' && !searchTriggered.current) {

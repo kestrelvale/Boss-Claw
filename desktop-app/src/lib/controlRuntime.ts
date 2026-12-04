@@ -20,7 +20,7 @@ import { isWhitelistedUrl, whitelistHostOf } from '@/lib/bossclaw/browserWhiteli
 import { SAFETY_LIMITS, isLockedOut, effectiveDailyCap, enabledSentCount, cooldownRemaining } from '@/lib/bossclaw/safety';
 import { analyzeJob } from '@/lib/bossclaw/matching';
 import { tailorForJob } from '@/lib/bossclaw/jobAssistant';
-import { buildProfile } from '@/lib/bossclaw/profile';
+import { buildProfile, profileToDraft } from '@/lib/bossclaw/profile';
 import { mergeTargetLocationsWith, syncTargetLocationsOnStart } from '@/lib/bossclaw/targetLocationSync';
 import { buildDirectionPlan } from '@/lib/bossclaw/directions';
 import { createTasks } from '@/lib/bossclaw/tasks';
@@ -334,6 +334,9 @@ const handlers: Record<string, Handler> = {
   },
   dataSetProfile: ({ profile }) => {
     useDataStore.getState().setProfile((profile ?? null) as Profile | null);
+    // 画像页渲染的是 profileDraft 而不是 profile：外部写入必须同步草稿，否则页面仍显示旧草稿，
+    // 用户点一次「保存」还会用旧草稿覆盖刚写入的画像（profileFromDraft 会带上 draft 的字段）。
+    useDataStore.getState().setProfileDraft(profile ? profileToDraft(profile as Profile, 'manual') : null);
     // 目标城市同源：画像里带进来的城市并入设置页「目标城市」（两处恒等，删除仍由用户决定）
     syncTargetLocationsOnStart();
     return { applied: true, message: profile ? '职业画像已更新' : '职业画像已清空', next: Boolean(profile) };
@@ -678,6 +681,23 @@ const handlers: Record<string, Handler> = {
     return { applied: true, message: '后台自动沟通已启动（持续处理队列，切页仍运行）', next: { chatRunning: true } };
   },
 
+  autochatWatch: ({ on }: { on?: boolean }) => {
+    const auto = useAutoChatStore.getState();
+    const cfg = useSettingsStore.getState().config;
+    if (on === undefined) {
+      return { applied: true, message: auto.watchRunning ? '跟聊监听运行中' : '跟聊监听未运行', next: { watchRunning: auto.watchRunning } };
+    }
+    if (on) {
+      const profile = useDataStore.getState().profile;
+      if (!profile) return { applied: false, message: '请先在简历中心生成职业画像' };
+      if (isLockedOut(cfg)) return { applied: false, message: '冷却期内不可开启跟聊监听' };
+      auto.setWatch(true);
+      return { applied: true, message: '已开启 AI 跟聊监听（常驻巡检 HR 回复并自动回）', next: { watchRunning: useAutoChatStore.getState().watchRunning } };
+    }
+    auto.setWatch(false);
+    return { applied: true, message: '已关闭 AI 跟聊监听', next: { watchRunning: false } };
+  },
+
   autochatStop: () => {
     useAutoChatStore.getState().stop();
     return { applied: true, message: '已停止后台沟通', next: { chatRunning: false } };
@@ -823,13 +843,14 @@ const handlers: Record<string, Handler> = {
   pendingPromote: ({ ids }) => {
     const cfg = useSettingsStore.getState().config;
     const data = useDataStore.getState();
-    let base = data.pending;
-    if (Array.isArray(ids) && ids.length) {
-      const set = new Set(ids.map(String));
-      base = base.filter((p) => set.has(p.id));
-    }
-    const r = promoteApprovedToQueue(base, cfg);
-    data.setPending(r.next);
+    const all = data.pending;
+    // 【数据丢失修复】原实现把「按 ids 过滤后的子集」直接 setPending，等于把未点名的岗位整批删掉
+    // （实测：传 1 个 id，80 条队列只剩 1 条）。此处只在子集上做状态提升，再按 id 合并回原队列。
+    const ids_ = Array.isArray(ids) ? ids.map(String) : [];
+    const subset = ids_.length ? all.filter((p) => ids_.includes(p.id)) : all;
+    const r = promoteApprovedToQueue(subset, cfg);
+    const promoted = new Map(r.next.map((p) => [p.id, p]));
+    data.setPending(all.map((p) => promoted.get(p.id) ?? p));
     return { applied: r.count > 0, message: `已将 ${r.count} 条 approved 提升为 approved_queue`, next: { count: r.count } };
   },
 

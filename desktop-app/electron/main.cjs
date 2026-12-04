@@ -628,7 +628,10 @@ async function resetDataForVersion() {
 
 function startBridge() {
   try {
-    const server = path.join(__dirname, '..', 'bridge', 'server.cjs');
+    // 打包后 bridge/ 在 app.asar.unpacked 内；asar 里的路径不能直接 spawn（child_process 不走 asar 补丁）
+    const server = app.isPackaged
+      ? path.join(process.resourcesPath, 'app.asar.unpacked', 'bridge', 'server.cjs')
+      : path.join(__dirname, '..', 'bridge', 'server.cjs');
     // ELECTRON_RUN_AS_NODE=1：让 electron 二进制以纯 Node 模式运行桥接服务（mammoth/fs 等可用）
     const child = spawn(process.execPath, [server], {
       stdio: 'ignore',
@@ -794,7 +797,19 @@ async function ensureCamoufoxDeps(python) {
   // 开始后台安装（去重）
   if (!_cfxDepsInstalling) {
     _cfxDepsInstalling = installCamoufoxDeps(python)
-      .then((target) => { markCamoufoxReady(target); _cfxDepsInstalling = null; return target; })
+      .then(async (target) => {
+        // 装完必须复核：camoufox 是「可选依赖」，installCamoufoxDeps 会吞掉它的失败，
+        // 原实现无条件 markCamoufoxReady → 明明没装上却记为就绪，界面永远停在「未就绪」死循环。
+        const left = await probeMissingDeps(target).catch(() => ['playwright', 'camoufox']);
+        if (left.length) {
+          dlog('warn', 'stealth deps incomplete after install', { missing: left });
+          _cfxDepsInstalling = null;
+          return null;
+        }
+        markCamoufoxReady(target);
+        _cfxDepsInstalling = null;
+        return target;
+      })
       .catch((e) => { dlog('error', 'install stealth deps failed', { message: e?.message }); _cfxDepsInstalling = null; return null; });
   }
   return {
@@ -1004,13 +1019,44 @@ safeHandle('jc:camoufox-call', async (_event, action, payload) => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify(payload || {}),
-      signal: AbortSignal.timeout((action === 'login' ? 360 : 240) * 1000),
+      // chatWatch 的 start 要冷启一只完整 Camoufox（与 login 同量级），给足 400s；
+      // 原来 240s 会先于 Python 侧超时把请求 abort 掉，跟聊永远起不来。
+      signal: AbortSignal.timeout((action === 'login' ? 360 : action === 'chatWatch' ? 400 : 240) * 1000),
     });
-    return await res.json();
+    const data = await res.json();
+    // 登录态真实性（问题 A3）：桥侧 code=31 明确表示「未登录 / 登录已失效」。
+    // cookie 存在 ≠ 登录有效 —— wt2 可能是服务端已作废的残留。把「最近一次操作被判定未登录」
+    // 记到 userData，供 jc:boss-login 做三态判定，避免 UI 长期显示「已登录」而投递静默失败。
+    try {
+      if (data && data.code === 31) writeLoginStale(data.message || '操作被判定为未登录');
+      else if (data && data.ok) clearLoginStale();
+    } catch (e) { dlog('warn', 'login-stale marker failed', { message: e?.message }); }
+    return data;
   } catch (e) {
     return { ok: false, error: String((e && e.message) || e) };
   }
 });
+
+// ===== 登录态失效标记（问题 A3）=====
+// 文件：<userData>/login-stale.json { at, reason }。只在 code=31 时写，成功调用时清。
+function loginStalePath() {
+  return path.join(app.getPath('userData'), 'login-stale.json');
+}
+function writeLoginStale(reason) {
+  try { fs.writeFileSync(loginStalePath(), JSON.stringify({ at: Date.now(), reason: String(reason || '') })); }
+  catch (e) { dlog('warn', 'write login-stale failed', { message: e?.message }); }
+}
+function clearLoginStale() {
+  try { if (fs.existsSync(loginStalePath())) fs.unlinkSync(loginStalePath()); }
+  catch (e) { dlog('warn', 'clear login-stale failed', { message: e?.message }); }
+}
+function readLoginStale() {
+  try {
+    if (!fs.existsSync(loginStalePath())) return null;
+    const raw = JSON.parse(fs.readFileSync(loginStalePath(), 'utf8'));
+    return { at: Number(raw?.at || 0), reason: String(raw?.reason || '') };
+  } catch { return null; }
+}
 
 // ===== 托盘常驻 / 系统通知 =====
 

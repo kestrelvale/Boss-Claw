@@ -6,6 +6,7 @@ import type { AppConfig, JobAnalysis, JobMeta, PendingItem, JobPlatform } from '
 import { platformPriority } from './platforms';
 import { parseSalaryRange } from './jobMatch';
 import { detectWorkSchedule } from './workSchedule';
+import { isLocationAllowed } from './locationFilter';
 
 function salaryPriority(job: JobMeta = {}): number {
   // 统一走 jobMatch.parseSalaryRange（唯一薪资解析实现，审查 P3-04：两处解析曾实测分歧）
@@ -121,17 +122,29 @@ export function rerankPending(items: PendingItem[] = [], config?: Pick<AppConfig
 // 把「已批准 / 等待投递」(approved) 的岗位提升为「投递队列 / 投递中」(approved_queue)，
 // 返回新数组与本次提升数量。引擎只认 approved_queue 进行实际投递，
 // 因此「批准」只进等待态、「一键投递」才把等待态批量提升为可投递态。
-export function promoteApprovedToQueue(items: PendingItem[] = [], config?: Pick<AppConfig, 'platforms'> | null): { next: PendingItem[]; count: number } {
+export function promoteApprovedToQueue(
+  items: PendingItem[] = [],
+  config?: Pick<AppConfig, 'platforms' | 'targetLocations'> | null,
+): { next: PendingItem[]; count: number; skipped: number } {
   let count = 0;
+  let skipped = 0;
   const next = rerankPending(
     items.map((entry) => {
-      if (entry.status === 'approved') {
-        count += 1;
-        return { ...entry, status: 'approved_queue' as const, approvedAt: entry.approvedAt || Date.now() };
+      if (entry.status !== 'approved') return entry;
+      // 目标城市白名单（唯一收口）：批准的岗位若明确在外地，直接判跳过，绝不进投递队列。
+      // 根因修复：此前批准链路上没有任何城市校验，采集阶段混进来的外地岗位会被真的投出去。
+      if (!isLocationAllowed(entry.job?.location, config?.targetLocations)) {
+        skipped += 1;
+        return {
+          ...entry,
+          status: 'skipped' as const,
+          error: `岗位地点「${String(entry.job?.location || '').trim()}」不在目标城市（${(config?.targetLocations || []).join('、')}），已跳过`,
+        };
       }
-      return entry;
+      count += 1;
+      return { ...entry, status: 'approved_queue' as const, approvedAt: entry.approvedAt || Date.now() };
     }),
     config,
   );
-  return { next, count };
+  return { next, count, skipped };
 }

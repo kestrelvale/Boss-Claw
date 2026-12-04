@@ -322,7 +322,14 @@ const server = http.createServer((request, response) => {
   if (!isAllowedHost(request.headers.host)) return reply(403, { ok: false, error: 'host denied' });
   if (!allowed) return reply(403, { ok: false, error: 'origin denied' });
   if (request.method === 'OPTIONS') return reply(200, {});
-  if (!tokenEqual(requestToken(request, requestUrl), TOKEN)) return reply(403, { ok: false, error: 'token denied' });
+  if (!tokenEqual(requestToken(request, requestUrl), TOKEN)) {
+    // 令牌不符也记一行：否则「页面显示未连接」时无法判断是没起来还是令牌不匹配
+    console.log(`[OpenClaw bridge] 403 token denied ${request.method} ${requestUrl.pathname} host=${request.headers.host || ''}`);
+    return reply(403, { ok: false, error: 'token denied' });
+  }
+  if (process.env.BOSSCLAW_BRIDGE_VERBOSE === '1') {
+    console.log(`[OpenClaw bridge] ${request.method} ${requestUrl.pathname}`);
+  }
 
   // 请求体收集：用 chunk 数组 + 长度累加，而不是 `body += chunk` 后再对整个字符串算字节数。
   // 原写法在每个分片都对「已累积的整串」做一次 Buffer.byteLength 扫描（O(n²)）：18MB 简历按

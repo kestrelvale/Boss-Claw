@@ -192,6 +192,28 @@ export interface ChatWatchResult {
   sentVia?: string;
 }
 
+/**
+ * 引擎「伪装 OS」必须与真实系统一致（根因：中文页面渲染成乱码）。
+ *
+ * 配置里 `config.camoufox.os` 默认是 `'windows'`，在 macOS 上会让 Camoufox 套用
+ * **Windows 字体表**（Segoe UI / 微软雅黑）——本机根本没有这些字体，中文取不到字形，
+ * 于是整页中文被渲染成随机拉丁/希腊字符；但 DOM 文本与 charset 都是正确的 UTF-8，
+ * 所以抓取、匹配、发送全部照常工作，只有人眼看到的是「乱码」。
+ * 顺带还消除了「macOS 内核自称 Win32」的指纹自相矛盾（open_browser 里已警告过这点）。
+ * 结论：OS 伪装只能由真实平台决定，配置值仅作记录，不再透传给引擎。
+ */
+export function realEngineOs(): 'macos' | 'windows' | 'linux' {
+  const p = String((globalThis as any)?.navigator?.platform || '').toLowerCase();
+  if (p.includes('mac')) return 'macos';
+  if (p.includes('win')) return 'windows';
+  if (p.includes('linux')) return 'linux';
+  // 兜底：按 UA 再判一次（个别环境 navigator.platform 为空）
+  const ua = String((globalThis as any)?.navigator?.userAgent || '').toLowerCase();
+  if (ua.includes('mac os')) return 'macos';
+  if (ua.includes('windows')) return 'windows';
+  return 'linux';
+}
+
 /** 调用常驻会话监听命令（start / scan / open / send / stop / status）。 */
 export function camoufoxChatWatch(
   cmd: ChatWatchCommand,
@@ -200,7 +222,7 @@ export function camoufoxChatWatch(
   return camoufoxCall<ChatWatchResult>('chatWatch', {
     cmd,
     platform: 'boss',
-    os: payload?.os || undefined,
+    os: realEngineOs(),
     name: payload?.name || '',
     company: payload?.company || '',
     text: payload?.text || '',
@@ -259,7 +281,7 @@ export function camoufoxSearch(
   query: string,
   city: string,
   pages = 1,
-  os?: string,
+  _os?: string,
   platform: string = 'boss',
   criteria?: Record<string, unknown>,
   force = false,
@@ -271,7 +293,7 @@ export function camoufoxSearch(
   config?: Record<string, unknown>,
 ): Promise<CamoufoxSearchResult> {
   return camoufoxCall<CamoufoxSearchResult>('search', {
-    query, city, pages, os: os || undefined, platform,
+    query, city, pages, os: realEngineOs(), platform,
     criteria: criteria && Object.keys(criteria).length ? criteria : undefined,
     force: force || undefined,
     config: config && Object.keys(config).length ? config : undefined,
@@ -279,8 +301,9 @@ export function camoufoxSearch(
 }
 
 /** 隐身发送招呼语 */
-export function camoufoxSend(jobId: string, greeting: string, os?: string): Promise<CamoufoxSendResult> {
-  return camoufoxCall<CamoufoxSendResult>('send', { jobId, greeting, os: os || undefined });
+export function camoufoxSend(jobId: string, greeting: string, _os?: string): Promise<CamoufoxSendResult> {
+  // os 由真实平台决定，见 realEngineOs() 注释（Windows 字体表会让中文渲染成乱码）
+  return camoufoxCall<CamoufoxSendResult>('send', { jobId, greeting, os: realEngineOs() });
 }
 
 export interface CamoufoxResumeImageInput {
@@ -325,7 +348,7 @@ export function camoufoxChat(
   return camoufoxCall<CamoufoxChatResult>('chat', {
     jobId,
     greeting,
-    os: opts?.os || undefined,
+    os: realEngineOs(),
     platform: opts?.platform || 'boss',
     sendResumeImage: Boolean(opts?.sendResumeImage),
     sendOnlineResume: Boolean(opts?.sendOnlineResume),
@@ -341,8 +364,8 @@ export function camoufoxChat(
 }
 
 /** 打开 Camoufox 可见窗口扫码登录（platform 默认 boss；其余平台登录各自站点） */
-export function camoufoxLogin(timeout = 180, os?: string, platform: string = 'boss'): Promise<CamoufoxLoginResult> {
-  return camoufoxCall<CamoufoxLoginResult>('login', { timeout, os: os || undefined, platform });
+export function camoufoxLogin(timeout = 180, _os?: string, platform: string = 'boss'): Promise<CamoufoxLoginResult> {
+  return camoufoxCall<CamoufoxLoginResult>('login', { timeout, os: realEngineOs(), platform });
 }
 
 /** 清除 Camoufox 会话 Cookie（platform 默认 boss） */

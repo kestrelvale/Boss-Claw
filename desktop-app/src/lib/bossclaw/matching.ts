@@ -138,6 +138,28 @@ function pickRealAward(facts: ProfileFacts | undefined): string {
 // 本地确定性主人打招呼语兜底模板：以真实简历事实为骨架（身份/技能/荣誉），
 // 不再出现「我是教育经历」这类把表单小标题当身份、或「有相关项目实践」这种凭空捏造的表述。
 // 校名披露口径与 AI 路径一致（schoolTier.ts）：非 985/211 院校不写校名，只留专业/学历。
+// 兜底模板天然短（80-115 字），低于 GREETING_MIN_CHARS=120：从简历真实的项目/经历里
+// 摘「带数字结果」的短句补事实密度，而不是灌水或让模板继续违规。
+// 取第一条即最靠前的项目（简历里按重要性排序），单句限 60 字内，避免兜底变成大段复述。
+// ponytail: 摘出的片段没有主语（如「询价 2 小时→秒级」），读起来略生硬；
+// 只是 AI 失败时的兜底路径，主力仍是模型生成。要更顺就改成「项目名+结果」重写，收益有限先不做。
+function pickFactClauses(facts: ProfileFacts | undefined, take = 3): string[] {
+  const pool = [...(facts?.projects ?? []), ...(facts?.experiences ?? [])];
+  const out: string[] = [];
+  for (const raw of pool) {
+    const line = String(raw || '').replace(/\s+/g, ' ').trim();
+    if (!line) continue;
+    const seg = line
+      .split(/[，。；、：:,;]/)
+      .map((x) => x.trim())
+      // 只认「带度量单位的结果句」：O2O / v2 这类数字不算结果，避免把项目名当成绩复述
+      .find((x) => /\d/.test(x) && /(?:%|％|倍|个|条|端|分钟|小时|天|万|次|轮|项|款|台|名|人|家)/.test(x) && x.length >= 8 && x.length <= 60);
+    if (seg && !out.includes(seg)) out.push(seg);
+    if (out.length >= take) break;
+  }
+  return out;
+}
+
 export function fallbackApplicantGreeting(job: JobMeta, profile: Profile | null): string {
   const title = String(job?.title || '该岗位').trim();
   const skills = normalizeStringList(profile?.facts?.skills, 30);
@@ -158,10 +180,15 @@ export function fallbackApplicantGreeting(job: JobMeta, profile: Profile | null)
   // 兜底只表达「简历技能区列出了这些」，不附加水平描述语（水平由 AI 或原文决定）。
   if (showSkills.length) body.push(`技能涉及${showSkills.join('、')}`);
   if (award) body.push(`曾获${award}`);
-  const parts = [`您好，我想应聘贵公司的${title}岗位。`];
-  if (body.length) parts.push(`${body.join('，')}。`);
-  parts.push('对该岗位的工作内容很感兴趣，希望有机会进一步沟通，谢谢。');
-  return clampGreetingText(parts.join('').replace(/。{2,}/g, '。'), GREETING_MAX_CHARS);
+  const head = `您好，我想应聘贵公司的${title}岗位。${body.length ? `${body.join('，')}。` : ''}`;
+  const tail = '对该岗位的工作内容很感兴趣，希望有机会进一步沟通，谢谢。';
+  const factsPart = pickFactClauses(profile?.facts, 3)
+    .map((c) => `曾${c}`)
+    .join('，');
+  // 先试「头部+事实+尾部」；超上限则丢掉事实句，绝不硬切
+  const full = `${head}${factsPart ? `${factsPart}。` : ''}${tail}`.replace(/。{2,}/g, '。');
+  const text = full.length > GREETING_MAX_CHARS ? `${head}${tail}`.replace(/。{2,}/g, '。') : full;
+  return clampGreetingText(text, GREETING_MAX_CHARS);
 }
 
 // 入队门槛默认值：用户未在设置页配置「最低入队分」时的兜底（与 defaults.minQueueScore 一致）。

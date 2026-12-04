@@ -385,33 +385,10 @@ def send_greeting(job_id: str, greeting: str, os_name: str | None = None, send_r
             log('🚫', '命中验证页，需人工')
             return {"ok": False, "code": 35, "message": "需要人工安全验证", "sent": False}
 
-        # Step 2: 登录态检测（页面 DOM 判断 + card API 探测）
-        login_ok = False
-        try:
-            check = page.evaluate("""
-                () => !!document.querySelector('.nav-resume-box') ||
-                      !!document.querySelector('[ka*="resume"]') ||
-                      document.body.innerText.includes('在线简历')
-            """)
-            login_ok = bool(check)
-        except Exception:
-            login_ok = False
+        # Step 2: 登录态判定（DOM 轮询 + 官方用户信息接口，见 _login_ok）
+        login_ok = _login_ok(page)
         if not login_ok:
-            log('🔑', '未检测到登录态，尝试 card API 验证…')
-            try:
-                card = page.evaluate(
-                    "({jid}) => fetch('/wapi/zpgeek/job/card.json?encryptJobId=' + encodeURIComponent(jid), {credentials: 'include', headers: {'X-Requested-With': 'XMLHttpRequest'}}).then(r => r.json()).catch(e => ({error: e.message}))",
-                    {"jid": job_id},
-                )
-                if card.get('code') in (0,):
-                    login_ok = True
-                elif card.get('code') == 17:
-                    login_ok = False
-            except Exception:
-                pass
-        if not login_ok:
-            log('🚫', '未登录：请先在设置页执行「Camoufox 扫码登录」')
-            return {"ok": False, "code": 31, "message": "未登录 BOSS（Camoufox 会话），请先扫码登录", "sent": False}
+            return {"ok": False, "code": 31, "message": "未登录 BOSS，请先扫码登录", "sent": False}
 
         # Step 3: 获取 encryptUserId（friend/add.json 需要）
         encrypt_user_id = ''
@@ -766,7 +743,13 @@ _CHAT_CONTEXT_SCRIPT = r"""
     }
     return found.size === 1 ? Array.from(found)[0] : '';
   };
-  return {found: true, recruiter: values('.name-text,[class*="chat-title"] .name,[class*="friend-name"]'),
+  // 新版会话把标题栏放在面板内部（不再是 .chat-header 子节点），identityHeaders 常为空 ->
+  // 退回用面板自身文本的头部片段：它仍是「本页唯一被标记的会话」的标题区，防串人语义不变。
+  const headerText = (identityHeaders.length
+    ? identityHeaders.map(el => (el.textContent || '').trim()).join(' ')
+    : String((panel.innerText || '').trim())).replace(/\s+/g, ' ').slice(0, 160);
+  return {found: true, headerText,
+    recruiter: values('.name-text,[class*="chat-title"] .name,[class*="friend-name"]'),
     company: values('.name-box span:nth-child(2),[class*="company-name"]')};
 }
 """
@@ -1040,12 +1023,35 @@ def _norm_identity(v: str) -> str:
     return re.sub(r'[^\w\u4e00-\u9fff]', '', s).lower()
 
 
+def _chat_target_checked(page, expected):
+    """身份校验 + 失败时把现场（URL / 头部候选文本 / 面板数量）落盘，供定位选择器失效。"""
+    actual = _chat_header_identity(page, require_marked=True)
+    err = _chat_target_error(expected, actual)
+    if err:
+        try:
+            info = page.evaluate("""() => ({
+                url: location.href,
+                panelMarked: document.querySelectorAll('[data-bossclaw-chat-panel=\"1\"]').length,
+                inputMarked: document.querySelectorAll('[data-bossclaw-chat-input=\"1\"]').length,
+                headers: Array.from(document.querySelectorAll('.chat-header,[class*=\"chat-header\"],[class*=\"chatHeader\"],.name-box,[class*=\"chat-title\"],[class*=\"name-box\"]')).slice(0,6).map(e => (e.innerText||'').replace(/\\s+/g,' ').slice(0,80)),
+                panels: Array.from(document.querySelectorAll('.chat-conversation,[class*=\"chat-conversation\"],[class*=\"chat-panel\"],[class*=\"chat-window\"],[class*=\"chatWindow\"],[class*=\"geek-chat\"]')).slice(0,6).map(e => ({cls: e.className, text: (e.innerText||'').replace(/\\s+/g,' ').slice(0,60)})),
+                bodyHead: (document.body.innerText||'').replace(/\\s+/g,' ').slice(0,200),
+              })""")
+            import json as _json
+            open('/tmp/bossclaw-chat-debug.json', 'w').write(_json.dumps({'expected': expected, 'actual': actual, 'info': info}, ensure_ascii=False, default=str))
+        except Exception as _e:
+            try:
+                open('/tmp/bossclaw-chat-debug.err', 'w').write(str(_e))
+            except Exception:
+                pass
+    return err
+
 def _chat_header_identity(page, require_marked: bool = False) -> dict:
     """Read only the header belonging to this page's validated chat panel."""
     try:
         result = page.evaluate(_CHAT_CONTEXT_SCRIPT, {"requireMarked": require_marked})
         if result and result.get('found'):
-            return {key: str(result.get(key) or '') for key in ('recruiter', 'company')}
+            return {key: str(result.get(key) or '') for key in ('recruiter', 'company', 'headerText')}
     except Exception:
         pass
     return {}
@@ -1081,6 +1087,17 @@ def _chat_target_error(expected: dict | None, actual: dict) -> dict | None:
         act = _comparable_identity(actual.get(act_key))
         if exp and exp == act and (exp_key != 'company' or len(exp) >= 2):
             return None
+    # 兜底：新版会话头部把「姓名/公司/职位」拼成一串纯文本，旧的 name-text / company-name
+    # 子元素已不存在，values() 只能拿到空串。这里改为在**本页唯一被标记的面板**头文字里
+    # 校验目标身份：能读到目标姓名或公司才放行；读到的是别人的名字就不匹配 -> 仍然 fail-closed。
+    ht = _norm_identity(actual.get('headerText'))
+    if ht:
+        for exp_key in ('recruiterName', 'company'):
+            exp = _comparable_identity(expected.get(exp_key))
+            if not exp or (exp_key == 'company' and len(exp) < 2):
+                continue
+            if exp in ht:
+                return None
     return {"ok": False, "code": 500, "sent": False,
             "message": "无法确认当前聊天目标身份，已暂停，请人工核对"}
 
@@ -1411,6 +1428,85 @@ def _upload_resume_images(page, resume_images: list, expected: dict | None = Non
         return {"ok": False, "error": str(e)}
 
 
+def _dump_chat_debug(page, tag: str = 'identity') -> None:
+    """诊断用（仅 BOSSCLAW_CHAT_DEBUG=1 生效）：身份校验失败时落盘截图与 DOM 摘要。"""
+    if os.environ.get('BOSSCLAW_CHAT_DEBUG') != '1':
+        return
+    import time as _t
+    base = f'/tmp/bossclaw-chat-{tag}-{int(_t.time())}'
+    try:
+        page.screenshot(path=base + '.png', full_page=False)
+    except Exception:
+        pass
+    try:
+        info = page.evaluate("""() => {
+          const panel = document.querySelector('[data-bossclaw-chat-panel="1"]');
+          const classes = Array.from(document.querySelectorAll('*'))
+            .map(el => el.className).filter(c => typeof c === 'string' && /header|title|name/i.test(c));
+          return {
+            url: location.href,
+            panelFound: !!panel,
+            panelCls: panel ? panel.className : '',
+            panelHtml: panel ? panel.outerHTML.slice(0, 3000) : '',
+            candidateClasses: Array.from(new Set(classes)).slice(0, 40),
+            headerTexts: Array.from(document.querySelectorAll('.chat-header,[class*="chat-header"],[class*="chatHeader"],.name-box,[class*="chat-title"]'))
+               .slice(0, 8).map(el => (el.innerText || '').replace(/\s+/g, ' ').slice(0, 120)),
+          };
+        }""")
+    except Exception as e:
+        info = {'error': str(e)}
+    try:
+        import json as _j
+        open(base + '.json', 'w').write(_j.dumps(info, ensure_ascii=False, indent=1))
+        log('🧪', f'身份调试落盘：{base}.png / .json')
+    except Exception:
+        pass
+
+def _login_ok(page, wait_s: float = 6.0) -> bool:
+    """登录态判定（fail-closed，但不再把已登录误判成未登录）。
+
+    原实现只认 .nav-resume-box / [ka*=resume] / 在线简历 三处 DOM 痕迹。BOSS 前端改版后，
+    岗位列表页首屏是 SPA 空壳（导航由 JS 后渲染），这三处在 domcontentloaded + 2.8s 时
+    经常一律取不到 -> login_ok=False -> 每次打招呼都在 3 秒内直接 code 31 失败。
+    原本的兜底 card API 现在返回 code=17（缺参数），也救不回来。
+
+    现在：① 先轮询 DOM（兼容未来改版）；② 再问官方用户信息接口
+    /wapi/zpuser/wap/getUserInfo.json（带 credentials，code==0 即已登录；
+    明确未登录码 1001/1002 直接 False）。整段最多等 wait_s 秒。
+    """
+    import time as _time
+    dom_probe = """() => !!document.querySelector('.nav-resume-box') ||
+          !!document.querySelector('[ka*=\"resume\"]') ||
+          document.body.innerText.includes('在线简历')"""
+    user_probe = """() => fetch('/wapi/zpuser/wap/getUserInfo.json',
+            {credentials: 'include', headers: {'X-Requested-With': 'XMLHttpRequest'}})
+          .then(r => r.json()).then(j => ({code: j && j.code})).catch(e => ({code: -1}))"""
+    deadline = _time.time() + max(0.0, wait_s)
+    while True:
+        try:
+            if page.evaluate(dom_probe):
+                return True
+        except Exception:
+            pass
+        try:
+            r = page.evaluate(user_probe)
+            if isinstance(r, dict):
+                code = r.get('code')
+                if code == 0:
+                    return True
+                if code in (1001, 1002):
+                    return False
+        except Exception:
+            pass
+        if _time.time() >= deadline:
+            return False
+        try:
+            page.wait_for_timeout(900)
+        except Exception:
+            _time.sleep(0.9)
+
+
+
 def _send_chat_text(target_page, text: str, expected: dict | None = None) -> dict:
     """在「当前已打开的聊天窗口」里真实输入并发送文本，确认我方气泡后返回结果。
 
@@ -1429,6 +1525,7 @@ def _send_chat_text(target_page, text: str, expected: dict | None = None) -> dic
     target_error = _chat_target_error(expected or {
         "recruiterName": identity.get('recruiter'), "company": identity.get('company')}, identity)
     if target_error:
+        _dump_chat_debug(target_page)
         return target_error
     before_fps = _outgoing_message_fingerprints(target_page)
     try:
@@ -1564,29 +1661,9 @@ def chat_greeting(job_id: str, greeting: str, os_name: str | None = None,
         if risk:
             return {"ok": False, "code": 35, "message": f"检测到安全验证/访问受限（{risk}），已暂停，请人工完成验证", "sent": False}
 
-        # Step 2: 登录态检测（页面 DOM + card API 探测）
-        login_ok = False
-        try:
-            check = page.evaluate("""
-                () => !!document.querySelector('.nav-resume-box') ||
-                      !!document.querySelector('[ka*="resume"]') ||
-                      document.body.innerText.includes('在线简历')
-            """)
-            login_ok = bool(check)
-        except Exception:
-            login_ok = False
+        # Step 2: 登录态判定（DOM 轮询 + 官方用户信息接口，见 _login_ok）
+        login_ok = _login_ok(page)
         if not login_ok:
-            try:
-                card = page.evaluate(
-                    "({jid}) => fetch('/wapi/zpgeek/job/card.json?encryptJobId=' + encodeURIComponent(jid), {credentials: 'include', headers: {'X-Requested-With': 'XMLHttpRequest'}}).then(r => r.json()).catch(e => ({error: e.message}))",
-                    {"jid": job_id},
-                )
-                if card.get('code') == 0:
-                    login_ok = True
-            except Exception:
-                pass
-        if not login_ok:
-            log('🚫', '未登录：请先在「自动沟通」页执行扫码登录')
             return {"ok": False, "code": 31, "message": "未登录 BOSS，请先扫码登录", "sent": False}
 
         # Step 3: 打开岗位详情页
@@ -1625,7 +1702,7 @@ def chat_greeting(job_id: str, greeting: str, os_name: str | None = None,
 
         # A panel must supply comparable identity evidence, not a recommendation
         # elsewhere in the document. Missing evidence is not permission to send.
-        target_error = _chat_target_error(expected, _chat_header_identity(target_page, require_marked=True))
+        target_error = _chat_target_checked(target_page, expected)
         if target_error:
             save_cookies(page.context)
             return target_error
@@ -1681,7 +1758,7 @@ def chat_greeting(job_id: str, greeting: str, os_name: str | None = None,
                 attachment_error = {"ok": False, "code": 500,
                                     "message": "文字已确认发送，但聊天面板已变化，未发送附件"}
             else:
-                attachment_error = _chat_target_error(expected, _chat_header_identity(target_page, require_marked=True))
+                attachment_error = _chat_target_checked(target_page, expected)
             if attachment_error:
                 save_cookies(page.context)
                 return {**attachment_error, "sent": True}
@@ -1779,7 +1856,7 @@ def do_login(timeout: int = 180, os_name: str | None = None) -> dict:
 # Playwright sync 对象有线程亲和性 → 所有浏览器操作都投递到**单线程执行器**里跑，
 # HTTP 处理线程只负责提交命令并等待结果。
 CHAT_WATCH_URL = 'https://www.zhipin.com/web/geek/chat'
-CHAT_WATCH_ACTIONS = ('start', 'scan', 'open', 'send', 'stop', 'status')
+CHAT_WATCH_ACTIONS = ('start', 'scan', 'open', 'send', 'stop', 'status', 'eval')
 
 _chat_watch_cm = None      # 常驻 open_browser 上下文（懒创建，stop 时 __exit__）
 _chat_watch_page = None    # 常驻会话页
@@ -2041,7 +2118,7 @@ def _watch_start(os_name: str | None = None) -> dict:
             page.context.add_cookies(cookies)
         except Exception as e:
             log('⚠️', f'注入 Cookie 失败：{e}')
-    page.goto(CHAT_WATCH_URL, wait_until="domcontentloaded", timeout=30000)
+    page.goto(CHAT_WATCH_URL, wait_until="domcontentloaded", timeout=60000)
     human_sleep(3.4, 0.35, 2.0)
     # 启动失败必须收口：否则常驻浏览器与平台 profile 目录锁一起泄漏，
     # 后续所有 BOSS 任务都会走降级临时 profile，且「退出登录」删不掉 profile。
@@ -2112,6 +2189,15 @@ def _watch_dispatch(cmd: str, payload: dict) -> dict:
         if cmd == 'status':
             return {"ok": True, "running": _chat_watch_page is not None,
                     "url": (_chat_watch_page.url if _chat_watch_page is not None else '')}
+        if cmd == 'eval':
+            # 诊断用：在常驻页上跑一段 JS（与 scan 同一线程，Playwright 线程亲和）
+            page = _chat_watch_page
+            if page is None:
+                return {"ok": False, "code": 400, "message": "会话监听未启动"}
+            try:
+                return {"ok": True, "value": page.evaluate(str(payload.get('expr') or 'null'))}
+            except Exception as e:
+                return {"ok": False, "code": 500, "message": f'eval 失败：{e}'}
         return {"ok": False, "error": f"unknown chat-watch cmd: {cmd}"}
 
 
@@ -2346,7 +2432,9 @@ class CamoufoxHandler(BaseHTTPRequestHandler):
                 cmd = str(body.get('cmd') or '').strip().lower()
                 if cmd not in CHAT_WATCH_ACTIONS:
                     return self._send(400, {"ok": False, "error": f"不支持的会话监听命令：{cmd}"})
-                result = chat_watch_command(cmd, body, timeout=120.0)
+                # start 要冷启一整只 Camoufox（首次还要解压内核/建 profile），实测常超 120s，
+                # 之前 90~120s 的固定超时把「慢」误判成「失败」，AI 跟聊因此永远起不来。
+                result = chat_watch_command(cmd, body, timeout=300.0 if cmd == 'start' else 120.0)
                 return self._send(200, result)
 
             if parsed.path == '/clear':

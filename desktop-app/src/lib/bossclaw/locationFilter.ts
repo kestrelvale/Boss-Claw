@@ -105,3 +105,19 @@ export function isLocationExcluded(location: string | undefined | null, config: 
 
   return false;
 }
+
+// 目标城市白名单（「只投深圳」的硬保证）
+// 与上面的「反选」互补：反选是黑名单，漏网岗位照样能进队列；白名单在投递收口（批准/取下一个）拦，
+// 保证即使采集阶段混进外地岗位，也绝不会真的发出去。
+// 判定口径与 jobMatch.isLocationDecidable 对齐：地点为空 / 远程 / 全国 / 不限 → 不可判定，放行不拦。
+export function isLocationAllowed(
+  location: string | undefined | null,
+  targetLocations?: string[] | null,
+): boolean {
+  const cities = (targetLocations || []).map((s) => String(s || '').trim()).filter(Boolean);
+  if (!cities.length) return true;
+  const loc = String(location || '').trim();
+  if (!loc) return true;
+  if (/远程|居家|全国|不限|多地|海外/.test(loc)) return true;
+  return cities.some((city) => loc.includes(city));
+}

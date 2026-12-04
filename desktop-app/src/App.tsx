@@ -1,6 +1,7 @@
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Button, notification } from 'antd';
 import { useAppStore } from './store/useAppStore';
+import { useDataStore } from './store/useDataStore';
 import { cssVars } from './theme';
 import { useTheme } from './context/ThemeContext';
 import { bridgeStatus } from './lib/bridgeClient';
@@ -18,7 +19,9 @@ import Sidebar from './components/Sidebar';
 import StatusBar from './components/StatusBar';
 import TitleBar from './components/TitleBar';
 import { ErrorBoundary, SkeletonCard } from './components/feedback';
-import { useAutoChatStore } from './store/useAutoChatStore';
+import { useAutoChatStore, resumeChatWatch } from './store/useAutoChatStore';
+import { camoufoxStatus } from './lib/bossclaw/camoufox';
+import { useRuntimeLogsStore } from './store/useRuntimeLogsStore';
 
 // 数据版本号：与主进程 main.cjs 的 DATA_VERSION 对齐，v3 重建后首次启动清空旧数据
 const DATA_VERSION = 'v3-rebuild-20260815';
@@ -215,6 +218,38 @@ export default function App() {
   // 因此不会被这里的补齐「复活」。
   useEffect(() => {
     syncTargetLocationsOnStart();
+  }, []);
+
+  // 「AI 跟聊监听」开机自恢复：监听循环跑在渲染进程，重载即失忆；
+  // 只要用户上次开着它（localStorage 记了意图）、画像在、BOSS 已登录，就自动接上。
+  // 根因修复：此前只有「打开自动沟通页并手动点开关」一条入口，重启后自动回复就静默停了。
+  useEffect(() => {
+    let cancelled = false;
+    let tries = 0;
+    let timer = 0;
+    // 起应用时 Camoufox 往往还没拉起（引擎按需启动），一次性检查必然错过；
+    // 改成最多重试 12 次（约 4 分钟），引擎就绪且已登录才真正接管。
+    const attempt = async () => {
+      if (cancelled) return;
+      tries += 1;
+      const profile = useDataStore.getState().profile;
+      if (profile) {
+        try {
+          const st = await camoufoxStatus();
+          if (!cancelled && st.ready && st.engine?.loggedIn) {
+            if (resumeChatWatch()) {
+              useRuntimeLogsStore.getState().addChatLog({
+                level: 'info', stage: 'system', msg: '↩️ 已按上次设置自动恢复 AI 跟聊监听。',
+              });
+            }
+            return;
+          }
+        } catch { /* 引擎未就绪，下一轮再试 */ }
+      }
+      if (tries < 12) timer = window.setTimeout(() => { void attempt(); }, 20000);
+    };
+    timer = window.setTimeout(() => { void attempt(); }, 8000);
+    return () => { cancelled = true; window.clearTimeout(timer); };
   }, []);
 
   // 无 localStorage 数据时从本地备份回签（主存储缺失才恢复，避免覆盖现有数据）

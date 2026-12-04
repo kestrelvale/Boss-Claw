@@ -133,6 +133,7 @@
     },
     "asarUnpack": [
       "camoufox/**",
+      "bridge/**",
       "electron/preload/liepin-im.cjs",
       "resources/icon.ico",
       "resources/icon.png",

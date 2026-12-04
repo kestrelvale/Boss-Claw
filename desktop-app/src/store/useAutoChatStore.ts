@@ -232,7 +232,7 @@ async function aiReplyAndSend(args: {
   addChatLog({
     level: reply.method === 'ai' ? 'info' : 'warn',
     stage: 'ai_reply', jobId, jobTitle: title, company,
-    msg: reply.method === 'ai' ? `AI 回复已生成：${reply.text.slice(0, 60)}...` : (reply.warning || 'AI 回复已生成'),
+    msg: reply.method === 'ai' ? `AI 回复已生成：${asText(reply.text).slice(0, 60)}...` : (reply.warning || 'AI 回复已生成'),
     errorDetail: reply.text,
   });
   if (reply.interview) {
@@ -765,7 +765,8 @@ async function watchCycle(run: WatchRun): Promise<void> {
       const send = await camoufoxChatWatch('send', {
         name: open.name || convName,
         company: open.company || convCompany,
-        text: reply.text,
+        // 必须取文本：AI 有时返回结构化对象，直接透传会把「[object Object]」发给真实 HR
+        text: asText(reply.text),
       });
       if (handleWatchStopCode(run, send.code, send.message || '', conv)) return;
       if (send.ok && send.sent) {
@@ -795,11 +796,25 @@ async function watchCycle(run: WatchRun): Promise<void> {
 }
 
 /** 回复生成结果的可读日志（AI 与本地兜底分开措辞） */
+function asText(v: unknown): string {
+  if (typeof v === 'string') return v;
+  if (v == null) return '';
+  if (Array.isArray(v)) return v.map(asText).join('');
+  if (typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    for (const k of ['text', 'content', 'message', 'reply']) {
+      if (typeof o[k] === 'string' && (o[k] as string).trim()) return o[k] as string;
+    }
+    try { return JSON.stringify(v); } catch { return ''; }
+  }
+  return String(v);
+}
+
 function reportReplyText(hrMessage: string, replyText: string, method: string, warning?: string): string {
   const head = `检测到「${String(hrMessage).slice(0, 30)}」→ `;
   return method === 'ai'
-    ? `${head}AI 回复已生成：${replyText.slice(0, 60)}...`
-    : `${head}${warning || '已生成兜底回复'}：${replyText.slice(0, 60)}...`;
+    ? `${head}AI 回复已生成：${asText(replyText).slice(0, 60)}...`
+    : `${head}${warning || '已生成兜底回复'}：${asText(replyText).slice(0, 60)}...`;
 }
 
 /**
@@ -1146,6 +1161,9 @@ export const useAutoChatStore = create<AutoChatState>((set) => ({
   },
 
   setWatch: (on: boolean) => {
+    // 记录「用户要不要常驻跟聊」的意图：跟聊监听跑在渲染进程里，重载/关窗就没了，
+    // 没有这个标记的话重启后无从恢复（这正是「自动回复没执行」的一个真根因）。
+    try { localStorage.setItem(WATCH_INTENT_KEY, on ? '1' : '0'); } catch { /* 隐私模式忽略 */ }
     if (on) {
       if (currentWatch || useAutoChatStore.getState().watchRunning) return;
       watchSeq += 1;
@@ -1188,3 +1206,17 @@ export const useAutoChatStore = create<AutoChatState>((set) => ({
     });
   },
 }));
+
+/** 跟聊监听意图的持久化键（重启后据此自动恢复监听） */
+export const WATCH_INTENT_KEY = 'bossclaw-chat-watch-intent';
+
+/** 应用启动后调用：用户上次开着跟聊监听就自动接上，不再依赖「打开自动沟通页手动点一下」。 */
+export function resumeChatWatch(): boolean {
+  let wanted = false;
+  try { wanted = localStorage.getItem(WATCH_INTENT_KEY) === '1'; } catch { wanted = false; }
+  if (!wanted) return false;
+  const s = useAutoChatStore.getState();
+  if (s.watchRunning || currentWatch) return true;
+  s.setWatch(true);
+  return true;
+}
