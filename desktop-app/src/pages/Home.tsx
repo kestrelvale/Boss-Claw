@@ -9,6 +9,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Button, Progress, Tag, Typography, Space, message, Divider, Drawer, Spin, Modal, notification } from 'antd';
+import { camoufoxStatus } from '@/lib/bossclaw/camoufox';
 import {
   FileTextOutlined,
   AimOutlined,
@@ -158,6 +159,8 @@ export default function Home() {
   // 昨天乃至更早投递的岗位也算进来（表现为「昨天投的显示成今日投递」）。
   const sentToday = enabledSentCount(config, pending);
   const [progress, setProgress] = useState(0);
+  // 引擎实际状态（主进程核验，与渲染层意愿分离 —— 见 statusCells 处的 C3 说明）
+  const [engineLive, setEngineLive] = useState<{ at: number; running: boolean; ready: boolean } | null>(null);
   // 使用前必读文档抽屉
   const [docOpen, setDocOpen] = useState(false);
   const [docText, setDocText] = useState('');
@@ -227,8 +230,37 @@ export default function Home() {
   }, [profile, resumeText, directionPlan, pending, llmReady, delivery.delivered]);
   const selectedCount = selectedDirectionItems(directionPlan).length;
 
+  // 【问题 C3】「运行中」必须能被验证，不能只反映本页 store 里的一个布尔值。
+  // 旧实现读 autoAssist（渲染层的意愿）就显示「运行中」：引擎崩了、被重启了、扫不到登录态时，
+  // 首页仍然绿着，用户看着「运行中」等半天等不到投递。这里改为每 30s 向主进程要一次真实状态，
+  // 并把「未核验/不一致」直接写在卡片上（比静默显示运行中诚实）。
+  useEffect(() => {
+    if (!autoAssist) { setEngineLive(null); return; }
+    let cancelled = false;
+    const probe = async () => {
+      try {
+        const st = await camoufoxStatus('boss');
+        if (cancelled) return;
+        setEngineLive({ at: Date.now(), running: Boolean(st?.running), ready: Boolean(st?.ready) });
+      } catch {
+        if (cancelled) return;
+        setEngineLive({ at: Date.now(), running: false, ready: false });
+      }
+    };
+    void probe();
+    const t = setInterval(probe, 30000);
+    return () => { cancelled = true; clearInterval(t); };
+  }, [autoAssist]);
+
+  const engineCell = (() => {
+    if (!autoAssist) return { value: '已停止', on: false };
+    if (!engineLive) return { value: '运行中（核验中）', on: true };
+    if (!engineLive.running || !engineLive.ready) return { value: '显示运行中 · 引擎未就绪', on: false };
+    return { value: '运行中', on: true };
+  })();
+
   const statusCells = [
-    { icon: <ThunderboltOutlined />, label: '投递引擎', value: autoAssist ? '运行中' : '已停止', on: autoAssist },
+    { icon: <ThunderboltOutlined />, label: '投递引擎', value: engineCell.value, on: engineCell.on },
     { icon: <GlobalOutlined />, label: 'BOSS 登录', value: bossLoggedIn === true ? '已登录' : bossLoggedIn === false ? '未登录' : '检测中', on: bossLoggedIn === true },
     { icon: <ApiOutlined />, label: '本地桥接', value: bridgeStatus === 'connected' ? '已连接' : '未连接', on: bridgeStatus === 'connected' },
     { icon: <RocketOutlined />, label: 'LLM', value: llmReady ? '已配置' : '未配置', on: llmReady },
