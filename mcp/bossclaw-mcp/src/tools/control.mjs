@@ -60,6 +60,7 @@ const RENDERER_ACTIONS = [
   // B. 自动沟通引擎接管
   'autochatStart',
   'autochatStop',
+  'autochatWatch',
   'autochatStep',
   'autochatStatus',
   // C. 完整数据读取
@@ -93,7 +94,19 @@ const MAIN_ACTIONS = ['focusWindow', 'minimize', 'maximize', 'windowState', 'rel
 
 const ACTIONS = [...RENDERER_ACTIONS, ...MAIN_ACTIONS];
 
-export const controlTools = [
+/**
+ * 会「真实发送 / 真实投递」的动作：经 bossclaw_app_action 也必须显式 confirm:true。
+ * 门禁由 src/tools/index.mjs 的 wrapTool() 在 handler 之前执行，应用侧仍各自有安全护栏。
+ */
+const CONFIRM_ACTIONS = new Set(['deliverySendNow', 'autochatStart', 'autochatStep', 'pendingApprove']);
+
+/** app_action 的破坏性判定：发送类动作，或 autochatWatch 显式开启监听 */
+export const appActionNeedsConfirm = (args) =>
+  CONFIRM_ACTIONS.has(args.action) || (args.action === 'autochatWatch' && args.params?.on === true);
+
+/** @param {{ call?: typeof controlCall }} deps 允许注入 mock 桥（测试用） */
+export function createControlTools({ call = controlCall } = {}) {
+  return [
   {
     name: 'bossclaw_app_state',
     title: '应用实时状态',
@@ -109,12 +122,12 @@ export const controlTools = [
       includeEngine: bool('额外实时探测两套隐身引擎状态（较慢，默认 false）', { default: false }),
     }),
     handler: async (args = {}) => {
-      const res = await controlCall('GET', '/state', null, 10_000);
+      const res = await call('GET', '/state', null, 10_000);
       if (!res.ok) return fail(`${res.error}\n\n${await bridgeHint()}`, { unavailable: !!res.unavailable });
 
       let engine = null;
       if (args.includeEngine) {
-        const er = await controlCall('POST', '/action', { action: 'engineStatus', params: {} }, 20_000);
+        const er = await call('POST', '/action', { action: 'engineStatus', params: {} }, 20_000);
         engine = er.ok ? er.data?.next : { error: er.error };
       }
 
@@ -210,10 +223,12 @@ export const controlTools = [
       '    （返回 filename 与 content 文本，不落盘、不弹保存对话框 —— 落盘必须由人工在应用内完成；detail 已剔除会话 token 与招呼语正文）\n' +
       '主进程动作：focusWindow / minimize / maximize / windowState / reloadRenderer / openDevTools / screenshot: {}',
     annotations: WRITE_LOCAL,
+    requiresConfirm: appActionNeedsConfirm,
     inputSchema: obj(
       {
         action: enumStr('动作类型', ACTIONS),
         params: { type: 'object', description: '动作参数（见工具描述）', additionalProperties: true },
+        confirm: bool('发送类动作（deliverySendNow / autochatStart / autochatStep / pendingApprove / autochatWatch on=on）必须为 true'),
       },
       ['action']
     ),
@@ -223,7 +238,7 @@ export const controlTools = [
       // agentTasks 是长轮询，超时按 waitMs 放宽。统一给宽超时。
       const waitMs = Math.min(Math.max(Number(args.params?.waitMs) || 0, 0), 55_000);
       const timeoutMs = args.action === 'agentTasks' ? waitMs + 20_000 : /^ai/.test(args.action) ? 200_000 : 90_000;
-      const res = await controlCall('POST', '/action', { action: args.action, params: args.params || {} }, timeoutMs);
+      const res = await call('POST', '/action', { action: args.action, params: args.params || {} }, timeoutMs);
       if (!res.ok) {
         return fail(`动作 ${args.action} 失败：${res.error || '未知错误'}\n\n${await bridgeHint()}`, {
           unavailable: !!res.unavailable,
@@ -251,4 +266,8 @@ export const controlTools = [
       return out;
     },
   },
-];
+  ];
+}
+
+/** 生产用实例：直接走真实控制桥 */
+export const controlTools = createControlTools();

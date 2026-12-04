@@ -33,3 +33,11 @@ export const WRITE_LOCAL = {
   idempotentHint: false,
   openWorldHint: false,
 };
+
+/** 破坏性工具：会产生真实对外副作用（发送 / 投递 / 改执行模式），必须 confirm:true */
+export const DESTRUCTIVE = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: false,
+  openWorldHint: true,
+};

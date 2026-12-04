@@ -20,6 +20,9 @@ const __dirname = path.dirname(__filename);
 const DEV_REPO_ROOT = path.resolve(__dirname, '..', '..', '..');
 
 const isWin = process.platform === 'win32';
+const IS_MAC = process.platform === 'darwin';
+/** 安装版可执行文件相对「安装根」的路径（win: BossClaw.exe；mac: BossClaw.app/Contents/MacOS/BossClaw） */
+const EXE_REL = isWin ? 'BossClaw.exe' : path.join('BossClaw.app', 'Contents', 'MacOS', 'BossClaw');
 
 /** 已安装打包版的候选安装根目录（自定义安装位置经 BOSSCLAW_INSTALL_DIR 环境变量指定）。 */
 function installedAppRootCandidates() {
@@ -28,6 +31,8 @@ function installedAppRootCandidates() {
     process.env.LOCALAPPDATA ? path.join(process.env.LOCALAPPDATA, 'Programs', 'BossClaw') : '',
     process.env.PROGRAMFILES ? path.join(process.env.PROGRAMFILES, 'BossClaw') : '',
     process.env['PROGRAMFILES(X86)'] ? path.join(process.env['PROGRAMFILES(X86)'], 'BossClaw') : '',
+    IS_MAC ? '/Applications' : '',
+    IS_MAC ? path.join(os.homedir(), 'Applications') : '',
   ].filter(Boolean);
 }
 
@@ -35,7 +40,7 @@ function installedAppRootCandidates() {
 function detectInstalledRootSync() {
   for (const root of installedAppRootCandidates()) {
     try {
-      if (fs.statSync(path.join(root, 'BossClaw.exe')).isFile()) return root;
+      if (fs.statSync(path.join(root, EXE_REL)).isFile()) return root;
     } catch {
       /* 继续 */
     }
@@ -61,7 +66,7 @@ export const MODE = process.env.BOSSCLAW_REPO
   ? 'custom'
   : (() => {
       try {
-        return fs.statSync(path.join(REPO_ROOT, 'BossClaw.exe')).isFile() ? 'installed' : 'dev';
+        return fs.statSync(path.join(REPO_ROOT, EXE_REL)).isFile() ? 'installed' : 'dev';
       } catch {
         return 'dev';
       }
@@ -164,7 +169,7 @@ export const PATHS = {
   bossclawHome: BOSSCLAW_HOME,
   controlBridgeFile: CONTROL_BRIDGE_FILE,
   electronBin: MODE === 'installed'
-    ? path.join(REPO_ROOT, 'BossClaw.exe')
+    ? path.join(REPO_ROOT, EXE_REL)
     : path.join(DESKTOP_DIR, 'node_modules', 'electron', 'dist', isWin ? 'electron.exe' : 'electron'),
   distDir: path.join(DESKTOP_DIR, 'dist'),
   releaseDir: path.join(DESKTOP_DIR, 'release'),
@@ -183,7 +188,7 @@ export const PATHS = {
 // 安装版应用探测（打包后的 BossClaw.exe，如 <安装目录>\BossClaw.exe）
 // ===========================================================================
 
-const INSTALLED_EXE_NAME = 'BossClaw.exe';
+const INSTALLED_EXE_NAME = EXE_REL;
 
 /** electron-builder 常见安装位置（自定义目录经 BOSSCLAW_INSTALL_DIR；注册表卸载项兜底） */
 function installedExeCandidates() {
@@ -356,6 +361,8 @@ export function isPidAlive(pid) {
 /** 列出系统进程（Windows 用 tasklist；其它平台尽力而为） */
 export function listProcesses() {
   return new Promise((resolve) => {
+    // 某些沙箱/受限环境里 spawn 会**同步**抛 EPERM（不是走 'error' 事件），进程枚举失败不应让工具崩掉
+    try {
     if (!isWin) {
       execFile('ps', ['-eo', 'pid=,comm='], { windowsHide: true }, (err, stdout) => {
         if (err) return resolve([]);
@@ -382,9 +389,11 @@ export function listProcesses() {
         .filter((r) => Number.isFinite(r.pid));
       resolve(rows);
     });
+    } catch {
+      resolve([]);
+    }
   });
 }
-
 export async function readTextSafe(file, maxBytes = 2 * 1024 * 1024) {
   const st = await fsp.stat(file);
   if (st.size > maxBytes) {
@@ -472,10 +481,10 @@ export function getPath(obj, dotted) {
 // 应用内控制桥（127.0.0.1 HTTP + token，由 electron/control-bridge.cjs 提供）
 // ===========================================================================
 
-export async function readControlBridgeInfo() {
+export async function readControlBridgeInfo(files = CONTROL_BRIDGE_FILES) {
   // 依次尝试候选路径（审查 #66）：应用可能在 userData 不可用时把信息文件写到 tmpdir。
   // 返回首个「文件存在且含 port+token」的条目；都不存在则返回 null。
-  for (const file of CONTROL_BRIDGE_FILES) {
+  for (const file of files) {
     const parsed = await readJsonSafe(file);
     if (!parsed.ok) continue;
     const info = parsed.data;
@@ -497,9 +506,9 @@ export function bridgeHint() {
   return [
     `应用内控制桥当前不可用。启用方式（三选一）：`,
     `  1) 用 bossclaw_app_start 启动（默认带 BOSSCLAW_CONTROL=1），或`,
-    `  2) 让用户运行仓库根的 start-bossclaw.cmd（本地启动器默认已开启 agent 桥），或`,
+    `  2) 让用户运行仓库根的 start-bossclaw.command（macOS）/ start-bossclaw.cmd（Windows）—— 本地启动器默认已开启 agent 桥，或`,
     `  3) 手动以 BOSSCLAW_CONTROL=1 启动 Electron。`,
-    `关闭方式：start-bossclaw.cmd --no-agent，或 BOSSCLAW_CONTROL=0 / --no-control-bridge。`,
+    `关闭方式：启动器加 --no-agent，或 BOSSCLAW_CONTROL=0 / --no-control-bridge。`,
     `已查找桥信息文件（依次）：`,
     ...CONTROL_BRIDGE_FILES.map((f, i) => `  ${i + 1}) ${f}`),
   ].join('\n');
@@ -569,7 +578,17 @@ export function bridgeRequest(info, method, urlPath, body, timeoutMs = 15_000) {
 }
 
 export async function controlCall(method, urlPath, body, timeoutMs) {
-  const info = await readControlBridgeInfo();
+  let info = await readControlBridgeInfo();
+  // 兜底：应用以显式令牌启动（如 BOSSCLAW_CONTROL_TOKEN=xxx）且 info 文件不可得时，直接按环境变量连
+  if (!info && process.env.BOSSCLAW_CONTROL_TOKEN) {
+    info = {
+      port: Number(process.env.BOSSCLAW_CONTROL_PORT) || 17650,
+      token: String(process.env.BOSSCLAW_CONTROL_TOKEN),
+      pid: Number(process.env.BOSSCLAW_CONTROL_PID) || 0,
+      stale: false,
+      infoFile: '(env: BOSSCLAW_CONTROL_TOKEN)',
+    };
+  }
   if (!info) {
     return {
       ok: false,
