@@ -44,6 +44,8 @@ const SUITES = [
   'relevance-gate-regression.mjs',
   // 问题 A3：登录态三态判定（wt2 假阳性 → 显示已登录但投递全失败）
   'login-state-regression.mjs',
+  // 事故 A2：全自动必须二次确认（autoConsentAt），否则唯一投递守卫拒绝发送
+  'auto-mode-consent-regression.mjs',
   // P1-5 A 层：企业工商字段解析（多排版 / 金额与日期归一 / 噪声黑名单 / 只提示不评级）
   'company-biz-regression.mjs',
   // P1-5 B/C 层：负面信号（中性词共现规则）+ AI 评级（无来源依据必须丢弃）

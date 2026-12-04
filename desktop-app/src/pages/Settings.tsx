@@ -977,7 +977,24 @@ export default function Settings({ isVisible = true }: { isVisible?: boolean }) 
               className="setting-segmented"
               size="large"
               value={config.executionMode === 'auto' ? 'auto' : 'review'}
-              onChange={(v) => setConfig({ executionMode: v as 'auto' | 'review' })}
+              onChange={(v) => {
+                // 事故 A2：切「全自动」= 让 AI 直接对真实 HR 发消息，必须二次确认并留时间戳；
+                // 直接 Segmented 一点就切、且没有记录，是那次 20+ HR 收到乱码消息的直接入口。
+                if (v === 'auto') {
+                  Modal.confirm({
+                    title: '开启「全自动投递」？',
+                    okText: '我确认，开启全自动',
+                    okType: 'danger',
+                    cancelText: '保持人工确认',
+                    content: '开启后，AI 评估通过会直接给真实 HR 发送招呼语，发送不可撤回。请确认你已检查过招呼语内容、简历与筛选条件。',
+                    onOk: () => setConfig({ executionMode: 'auto', autoConsentAt: Date.now() }),
+                    onCancel: () => setConfig({ executionMode: 'review', autoConsentAt: 0 }),
+                  });
+                  return;
+                }
+                // 切回人工确认：清掉确认时间戳，下次再开必须重新确认
+                setConfig({ executionMode: 'review', autoConsentAt: 0 });
+              }}
               options={[
                 { label: '人工确认 (半自动)', value: 'review' },
                 { label: '全自动投递', value: 'auto' },

@@ -86,6 +86,11 @@ export interface AppConfig {
    * true：未匹配的会话也回复（谨慎开启 —— 等于对陌生人说话）。
    */
   chatWatch?: { replyUnmatched?: boolean };
+  /**
+   * 切到「全自动投递」时的二次确认时间戳（事故 A2）。
+   * 有值时 auto 才允许真的发送；切回 review 清空。仅由设置页确认弹窗写入。
+   */
+  autoConsentAt?: number;
   /** （已废弃，仅作旧数据兼容读取）已迁移到 platforms[k].dailyTarget（按平台独立每日目标） */
   dailyTarget: number;
   discoveryLimit: number;

@@ -271,7 +271,7 @@ export function isLockedOut(config: AppConfig, now = Date.now()): boolean {
 }
 
 // ===== 投递前置守卫（唯一权威，审查 #23）=====
-export type DeliveryGuardKind = 'cooldown' | 'window' | 'daily-cap' | 'platform-cap';
+export type DeliveryGuardKind = 'auto-consent' | 'cooldown' | 'window' | 'daily-cap' | 'platform-cap';
 export type DeliveryGuardResult = { ok: true } | { ok: false; kind: DeliveryGuardKind; msg: string };
 
 /**
@@ -295,6 +295,18 @@ export function checkDeliveryGuards(
   pending: PendingItem[],
 ): DeliveryGuardResult {
   const cfg = config || ({} as AppConfig);
+  // 【事故 A2 闸门】全自动 = AI 评估通过就直接发给真实 HR，发出去不可撤回。
+  // 旧实现 Settings 里一个 Segmented 就能切到 auto（也没有任何记录），于是「顺手改一下模式」
+  // 就可能让 20+ 位 HR 收到未经确认的消息（2026-12-04 实际发生过）。
+  // 现在 auto 必须带 autoConsentAt（设置页 Modal 二次确认时写入）；没有它一律按未确认处理，
+  // 拒绝投递 —— 宁可挡住整批，也不能悄悄替用户对外发消息。
+  if (cfg.executionMode === 'auto' && !cfg.autoConsentAt) {
+    return {
+      ok: false,
+      kind: 'auto-consent',
+      msg: '全自动投递尚未完成二次确认，已暂停发送。请到「设置 → 执行模式」重新选择「全自动投递」并在弹窗中确认（确认后会记录时间）。',
+    };
+  }
   if (isLockedOut(cfg)) {
     return {
       ok: false,
