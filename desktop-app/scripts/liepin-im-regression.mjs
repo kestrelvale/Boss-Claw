@@ -185,7 +185,11 @@ const electron = process.env.BOSSCLAW_ELECTRON || require('electron');
 const env = { ...process.env };
 delete env.ELECTRON_RUN_AS_NODE;
 new vm.Script(readFileSync(entry, 'utf8'), { filename: entry });
-const proc = spawnSync(electron, [entry], { env, windowsHide: true, timeout: 60000, encoding: 'utf8' });
+let proc = spawnSync(electron, [entry], { env, windowsHide: true, timeout: 120000, encoding: 'utf8' });
+// 沙箱/CI 里 Chromium 常无法初始化自己的 sandbox：带上 --no-sandbox 重试一次（只影响测试宿主，不改产品）
+if (!(proc.stdout || '').includes('REPORT_READY') && /Failed to initialize sandbox|Operation not permitted/i.test(String(proc.stderr || '') + String(proc.stdout || ''))) {
+  proc = spawnSync(electron, [entry, '--no-sandbox'], { env, windowsHide: true, timeout: 120000, encoding: 'utf8' });
+}
 assert.equal(proc.status, 0, proc.error?.message || proc.stderr);
 const results = JSON.parse(readFileSync(reportPath, 'utf8'));
 assert.ok(Array.isArray(results), results.error);

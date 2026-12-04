@@ -41,6 +41,16 @@ function endpoint() {
   return override || DEFAULT_ENDPOINT;
 }
 
+/** 老运行时（Node 20）的回落实现；拿不到就返回 null，由调用方报「没有 WebSocket」 */
+function loadWs() {
+  try {
+    // eslint-disable-next-line global-require
+    return require('ws');
+  } catch {
+    return null;
+  }
+}
+
 /** WebSocket 连接 id：32 位小写十六进制，无分隔符 */
 function connectId() {
   return crypto.randomUUID().replace(/-/g, '');
@@ -164,7 +174,8 @@ function synthesize(opts) {
       resolve(result);
     };
 
-    const Ctor = globalThis.WebSocket;
+    // Node 22+/Electron 自带全局 WebSocket；Node 20 没有，回落到 ws（纯 JS，避免为一个客户端要求换运行时）
+    const Ctor = globalThis.WebSocket || loadWs();
     if (typeof Ctor !== 'function') {
       resolve({ ok: false, error: '当前运行时没有 WebSocket（需要 Node 22+），在线语音不可用' });
       return;
