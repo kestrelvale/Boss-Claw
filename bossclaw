@@ -14,6 +14,7 @@
 #   ./bossclaw state                  读应用实时状态
 #   ./bossclaw deliver start '<json>' | deliver stop   批量投递 开始/停止
 #   ./bossclaw watch status|on|off    跟聊监听 状态/开/关
+#   ./bossclaw login                  登录三态（logged_in / login_expired / risk_control + 风控码）
 #   ./bossclaw patrol                 引擎巡检（engineStatus）
 #   ./bossclaw collect [按钮名] [等秒]  触发采集并核验结果（默认等 90s；无进展→applied:false+归因）
 #   ./bossclaw logs [N]               聊天日志尾部（默认 20 条）
@@ -68,6 +69,9 @@ case "${1:-help}" in
              | xargs -I{} kill -TERM {} && echo "已请求退出（pid {}）" ;;
   status)  curl -sS -m 5 "${BASE}/health"; echo ;;
   state)   curl -sS -m 30 -X GET "${BASE}/state" -H "x-bossclaw-token: ${TOKEN}" ;;
+  login)   # D3 登录三态 + 风控判据：读主进程最近一次探针结论（<userData>/login-stale.json）
+           STALE="$(dirname "$INFO")/login-stale.json"
+           if [ -f "$STALE" ]; then cat "$STALE"; echo; else echo '{"state":"logged_in","note":"无 stale 记录：最近一次探针未判定为过期或风控"}'; fi ;;
   actions) curl -sS -m 10 -X POST "${BASE}/action" "${H[@]}" -d '{"action":"__list__","params":{}}' \
              | python3 -c "import sys,json;print(json.load(sys.stdin).get('message','').split('（可用：')[-1].rstrip('）'))" ;;
   call)    curl -sS -m 60 -X POST "${BASE}/action" "${H[@]}" \
