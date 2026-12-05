@@ -210,7 +210,7 @@ powershell -ExecutionPolicy Bypass -File .\enable-speech-packs.ps1 -Packs all -S
 | 命令行（主通道） | `./bossclaw` | bash + curl，零依赖：`state / deliver start\|stop / watch on\|off / patrol / collect / logs / config get\|set / call <action>`，退出码 0/1/2/3 |
 | MCP 服务器（适配层） | `mcp/bossclaw-mcp` | 零依赖 stdio，**9 工具 / 3 组**：运行控制（3）· 应用控制（2）· agent 代答（4） |
 
-**为什么是 CLI 为主**：同一台桥、同一台 mock 桥实测 15 次——CLI 冷启动 88ms / 单次 63ms / 100 行 / 0 常驻进程；MCP 冷启动 136ms / 单次 5ms / 2422 行 / 1 常驻进程。CLI 更稳、代码少 24 倍；MCP 只在两种场合保留：宿主只会说 MCP，或需要 >1 次/秒轮询。完整数据与复现命令见 `docs/技术/2026-12-05_CLI_vs_MCP_对比与决策.md`。
+**为什么是 CLI 为主**：同一台桥、同一台 mock 桥实测 15 次——CLI 冷启动 88ms / 单次 63ms / 100 行 / 0 常驻进程；MCP 冷启动 136ms / 单次 5ms / 2422 行 / 1 常驻进程。CLI 更稳、代码少 24 倍；MCP 只在两种场合保留：宿主只会说 MCP，或需要 >1 次/秒轮询。完整数据与复现命令：`node desktop-app/scripts/cli-vs-mcp-bench.mjs`（结果同时写入 `desktop-app/scripts/cli-vs-mcp-bench.json`）。
 
 **动作边界**：动作由 `src/lib/controlRuntime.ts` 白名单强制。**发送 / 批量投递默认不开放** —— 仅用户在应用内开启「全自动」（`executionMode === 'auto'`）后 `deliverySendNow` 与 `bossclaw_agent_send` 才可用；自动沟通另受冷却期、每日上限、招呼语非空约束。所有发送复用应用自带安全引擎，**不提供绕过验证码、绕过限速或修改 `SAFETY_LIMITS` 的能力**；`executionMode` / `apiKey` / `pausedUntil` / `platforms` 不可经桥改写。
 

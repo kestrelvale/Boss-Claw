@@ -32,7 +32,11 @@ ok('旧的 loggedIn: Boolean(wt2 && wt2.value) 已删除',
 // ===== 二、三态与证据链 =====
 ok('存在 logged_out 分支', /let state = 'logged_out'/.test(main));
 ok('cookie 过期会判 login_expired', /cookieExpired\s*=\s*Boolean\(wt2\s*&&\s*wt2\.expirationDate/.test(main));
-ok('stale 标记参与判定', /cookieExpired \|\| stale \? 'login_expired' : 'logged_in'/.test(main));
+// 缺陷 D3 之后：stale 分两类参与判定 —— 普通 stale 是「登录失效」，risk_control 前缀的是「账号风控」，
+// 后者若也判 login_expired，用户会重扫一百次而真问题（code 37）被掩盖。
+ok('普通 stale 标记参与判定', /cookieExpired \|\| loginStale\b[\s\S]{0,40}state = 'login_expired'/.test(main));
+ok('风控 stale 与登录失效已分型', /const loginStale = Boolean\(stale\) && !riskStale/.test(main));
+ok('风控态单独成 state=risk_control', /riskStale\) \{\s*state = 'risk_control'/.test(main));
 ok('loggedIn 由 state 派生', /loggedIn: state === 'logged_in'/.test(main));
 ok('返回 state 字段', /^\s*state,$/m.test(main));
 ok('返回 staleAt / staleReason（可解释为什么判失效）', /staleAt: stale \? stale\.at : null/.test(main) && /staleReason: stale \? stale\.reason : null/.test(main));

@@ -46,6 +46,12 @@ const SUITES = [
   'login-state-regression.mjs',
   // 事故 A2：全自动必须二次确认（autoConsentAt），否则唯一投递守卫拒绝发送
   'auto-mode-consent-regression.mjs',
+  // 缺陷 D5：定时投递是第 5 条投递路径，必须过唯一守卫（否则 auto 未确认也会在设定时刻自动发）
+  'scheduled-delivery-guard-regression.mjs',
+  // 缺陷 D3：cookie 齐全但已登录 ≠ 可用（code 37 风控），探针负责区分「登录失效」与「环境异常」
+  'login-probe-regression.mjs',
+  // 缺陷 D4：点击成功 ≠ 采集发生（同事故 A5），必须比对采集指纹并给出归因
+  'collect-watch-regression.mjs',
   'home-engine-status-regression.mjs',
   'interview-stages-regression.mjs',
   'reply-eq-prompt-regression.mjs',

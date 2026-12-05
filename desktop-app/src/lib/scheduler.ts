@@ -11,6 +11,9 @@
 import { useAutoChatStore } from '@/store/useAutoChatStore';
 import { useScheduleStore } from '@/store/useScheduleStore';
 import { useRuntimeLogsStore } from '@/store/useRuntimeLogsStore';
+import { useSettingsStore } from '@/store/useSettingsStore';
+import { useDataStore } from '@/store/useDataStore';
+import { checkDeliveryGuards } from './bossclaw/safety';
 import { getBackupDir, writeLocalBackup } from './localBackup';
 import { platformLabel } from './bossclaw/platforms';
 import type { ScheduleEntry } from '@/store/useScheduleStore';
@@ -73,6 +76,20 @@ async function fireAction(entry: ScheduleEntry): Promise<boolean> {
           level: 'warn',
           stage: 'system',
           msg: `⏰ 定时任务「${entry.name}」触发但已有批量沟通在运行，本次触发已跳过（将于本触发窗口内再次尝试）。`,
+        });
+        return false;
+      }
+      // ── 缺陷 D5：定时投递是**第 5 条**投递路径，此前绕过了唯一的 checkDeliveryGuards ──
+      // 后果（2026-12-05 真机复现的条件）：executionMode=auto 且没有 autoConsentAt、或处在冷却期/
+      // 活跃时段外时，定时任务照常 start() —— 全自动 + 291 条已批准队列 = 用户睡觉时批量发给真人。
+      // 守卫统一收口在此：被拦下只记 warn 并跳过本次（不记账 lastRunStamp，下一窗口自动重试）。
+      const guardCfg = useSettingsStore.getState().config;
+      const gate = checkDeliveryGuards(guardCfg, (targetPlatforms(entry) ?? [])[0] ?? 'boss', useDataStore.getState().pending);
+      if (!gate.ok) {
+        useRuntimeLogsStore.getState().addChatLog({
+          level: 'warn',
+          stage: 'system',
+          msg: `⏰ 定时任务「${entry.name}」触发被投递守卫拦下（${gate.kind}）：${gate.msg}`,
         });
         return false;
       }

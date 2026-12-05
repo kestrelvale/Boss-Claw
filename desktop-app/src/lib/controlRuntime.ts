@@ -17,6 +17,7 @@ import { writeLocalBackup, restoreFromLocalBackup } from '@/lib/localBackup';
 import { electronApi } from '@/lib/electronApi';
 import { PLATFORM_IDS, platformEnabled, type JobPlatform } from '@/lib/bossclaw/platforms';
 import { isWhitelistedUrl, whitelistHostOf } from '@/lib/bossclaw/browserWhitelist';
+import { collectFingerprintOf, sameFingerprint, judgeCollect } from '@/lib/bossclaw/collectWatch';
 import { SAFETY_LIMITS, isLockedOut, effectiveDailyCap, enabledSentCount, cooldownRemaining } from '@/lib/bossclaw/safety';
 import { analyzeJob } from '@/lib/bossclaw/matching';
 import { tailorForJob } from '@/lib/bossclaw/jobAssistant';
@@ -589,6 +590,31 @@ const handlers: Record<string, Handler> = {
     }
     clickElement(el);
     return { applied: true, message: '已点击元素', previous: { selector: selector || null }, next: { clicked: true } };
+  },
+
+  // ── 缺陷 D4：采集动作必须核验「真的采到了」（2026-12-05 真机：clicked:true 但 0 新增、无日志）──
+  // applied=false 表示「已发出但没有效果」，调用方据此记失败；原因从同期日志里读，不编造。
+  collect: async ({ label, waitMs }) => {
+    const snap = () => {
+      const d = useDataStore.getState();
+      return collectFingerprintOf(d.stats, countByStatus(d.taskRuns), (d.pending || []).length);
+    };
+    const before = snap();
+    const click = await handlers.uiClick({ scope: 'app', label: label ? String(label) : '搜索采集', index: 0 });
+    if (!click.applied) return click;
+    const budget = Math.max(15000, Math.min(120000, Number(waitMs) || 90000));
+    const started = Date.now();
+    while (Date.now() - started < budget) {
+      await new Promise((r) => setTimeout(r, 2000));
+      const after = snap();
+      if (!sameFingerprint(before, after)) {
+        return { applied: true, message: '采集已生效（已发现/采集任务/队列之一发生变化）', next: { before, after, waitedMs: Date.now() - started } };
+      }
+    }
+    const logs = (useRuntimeLogsStore.getState().chatLogs || []).slice(-20).map((l) => ({ msg: String(l && l.msg) }));
+    const verdict = judgeCollect({ before, after: snap(), logs, waitedMs: Date.now() - started });
+    useRuntimeLogsStore.getState().addChatLog({ level: 'warn', stage: 'system', msg: `采集未生效：${verdict.reason}` });
+    return { applied: false, message: `采集未生效：${verdict.reason}`, next: { before, verdict, waitedMs: Date.now() - started } };
   },
 
   uiType: async ({ scope, selector, into, label, index, value, clear }) => {

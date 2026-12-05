@@ -21,6 +21,10 @@ ck "watch on"                 '"on":true'                 "$(./bossclaw watch on
 ck "watch status"             '"autochatWatch"'           "$(./bossclaw watch status)"
 ck "patrol"                   '"engineStatus"'            "$(./bossclaw patrol)"
 ck "collect 默认按钮"          '采集'                      "$(./bossclaw collect)"
+# collect 必须走 runtime 的 collect 动作（带 waitMs 核验），不能再是裸 uiClick —— 否则又回到「点击成功=采集成功」
+ck "collect 走 collect 动作"    '"action": "collect"'       "$(./bossclaw collect 搜索采集 1000)"
+ck "collect 传按钮名"           '"label": "搜索采集"'        "$(./bossclaw collect 搜索采集 1000)"
+ck "collect 传 waitMs"          '"waitMs": 1000'             "$(./bossclaw collect 搜索采集 1000)"
 ck "logs 条数"                '"maxLogs":5'               "$(./bossclaw logs 5)"
 ck "config get"               '"executionMode": "review"' "$(./bossclaw config get)"
 ck "config set 数字转 number"  '"maxActionsPerMinute": 30'  "$(./bossclaw config set maxActionsPerMinute 30)"

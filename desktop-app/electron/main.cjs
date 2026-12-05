@@ -987,6 +987,10 @@ safeHandle('jc:camoufox-restart', async (_event, platform) => {
 // 拦截 `[object Object]`、JSON 文本、undefined/null 字面量、未替换模板、空文本与超长文本。
 // 放在主进程而不是渲染层：渲染层有多条发送路径（跟聊、招呼语、人工发送、外部通道），只有这里全都必经。
 const { validateOutboundText } = require('./lib/outbound-text.cjs');
+// 缺陷 D3：登录「可用性」探针（纯判定在 lib 里，这里只负责联网与落盘）
+const {
+  BOSS_PROBE_URL, classifyProbe, shouldProbe, riskStaleReason, parseRiskReason,
+} = require('./lib/login-probe.cjs');
 
 safeHandle('jc:camoufox-call', async (_event, action, payload) => {
   // 只有携带「要发出去的文字」的动作才校验：send（招呼语）、chat（聊天回复）、chatWatch+cmd=send（跟聊回复）
@@ -1050,6 +1054,34 @@ function clearLoginStale() {
   try { if (fs.existsSync(loginStalePath())) fs.unlinkSync(loginStalePath()); }
   catch (e) { dlog('warn', 'clear login-stale failed', { message: e?.message }); }
 }
+// 最近一次可用性探针结果（进程内缓存；节流见 lib/login-probe.shouldProbe）
+let lastBossProbe = null;
+
+/**
+ * 缺陷 D3：一次真实只读请求，确认「这个登录态还能用」。
+ * 只返回判定结果，不抛错（探针失败绝不能把登录检测本身弄崩）。
+ */
+async function probeBossAvailability(ses, cookies) {
+  try {
+    const jar = (cookies || []).filter((c) => c && c.name && c.value).map((c) => `${c.name}=${c.value}`).join('; ');
+    const res = await fetch(BOSS_PROBE_URL, {
+      method: 'GET',
+      headers: {
+        'Cookie': jar,
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/138.0.0.0 Safari/537.36',
+        'Accept': 'application/json, text/plain, */*',
+        'Referer': 'https://www.zhipin.com/web/geek/job',
+      },
+      signal: AbortSignal.timeout(8000),
+    });
+    const text = await res.text();
+    const verdict = classifyProbe(res.status, text);
+    return { ...verdict, httpStatus: res.status, at: Date.now() };
+  } catch (e) {
+    return { state: 'unknown', code: null, message: String((e && e.message) || e), evidence: 'network', at: Date.now() };
+  }
+}
+
 function readLoginStale() {
   try {
     if (!fs.existsSync(loginStalePath())) return null;
@@ -3080,12 +3112,44 @@ safeHandle('jc:boss-login', async () => {
     const nowSec = Date.now() / 1000;
     const cookieExpired = Boolean(wt2 && wt2.expirationDate && wt2.expirationDate > 0 && wt2.expirationDate < nowSec);
     const stale = readLoginStale();
+    const riskStale = parseRiskReason(stale && stale.reason);
+    // ⚠️ 风控原因与「登录失效」是两类：不能把「账号被风控」误报成「需要重新扫码」
+    // （用户重扫一百次也不会好，反而会把真问题掩盖成登录问题）。
+    const loginStale = Boolean(stale) && !riskStale;
     let state = 'logged_out';
-    if (wt2 && wt2.value) state = cookieExpired || stale ? 'login_expired' : 'logged_in';
-    if (state === 'login_expired' && !stale) writeLoginStale('登录 cookie 已过期');
+    if (wt2 && wt2.value) {
+      if (cookieExpired || loginStale) {
+        state = 'login_expired';
+        if (!stale) writeLoginStale('登录 cookie 已过期');
+      } else if (riskStale) {
+        state = 'risk_control';
+      } else {
+        state = 'logged_in';
+      }
+    }
+    // ── 可用性探针（缺陷 D3）：logged_in 只代表「本地有凭证」，真正确认「还能用」要打一次只读接口。
+    // 探针按 floor 节流；风控态也定期重探，解封后能自动恢复成 logged_in。
+    let probe = null;
+    if ((state === 'logged_in' || state === 'risk_control') && shouldProbe(lastBossProbe)) {
+      probe = await probeBossAvailability(ses, all);
+      lastBossProbe = { at: Date.now(), result: probe };
+      if (probe.state === 'risk_control') {
+        writeLoginStale(riskStaleReason(probe));
+        state = 'risk_control';
+        dlog('warn', 'boss login risk control', { code: probe.code, message: probe.message });
+      } else if (probe.state === 'login_expired') {
+        writeLoginStale(`探针判定登录失效：${probe.message || ''}`);
+        state = 'login_expired';
+      } else if (probe.state === 'ok' && (riskStale || state === 'risk_control')) {
+        clearLoginStale();
+        state = 'logged_in';
+      }
+    }
     return {
       loggedIn: state === 'logged_in',
       state,
+      probe,
+      riskCode: probe && probe.state === 'risk_control' ? probe.code : (riskStale ? riskStale.code : null),
       cookie: Boolean(wt2),
       cookieExpired,
       staleAt: stale ? stale.at : null,
