@@ -18,15 +18,28 @@
 #   ./bossclaw collect [按钮名] [等秒]  触发采集并核验结果（默认等 90s；无进展→applied:false+归因）
 #   ./bossclaw logs [N]               聊天日志尾部（默认 20 条）
 #   ./bossclaw config get | config set <key> <value>   读/改配置（值自动转 bool/number）
+#   ./bossclaw --bridge <文件> <子命令>   点名连某个桥（多实例/CI 用，优先于环境变量）
 #
 # 端口/令牌来源（按优先级）：$BOSSCLAW_CONTROL_PORT / $BOSSCLAW_CONTROL_TOKEN
 #   → $BOSSCLAW_CONTROL_BRIDGE_FILE → <userData>/control-bridge.json → $TMPDIR/bossclaw-control-bridge.json
 set -euo pipefail
 
+# 显式桥文件优先于环境变量：沙箱/CI 里 BOSCLAW_* 变量有时到不了子进程，
+# 多实例联调（源码版 + 安装版并存）也需要点名连哪一个。
+BRIDGE_FILE=""
+if [ "${1:-}" = "--bridge" ]; then
+  BRIDGE_FILE="${2:-}"
+  if [ -z "$BRIDGE_FILE" ] || [ ! -f "$BRIDGE_FILE" ]; then
+    echo "用法：bossclaw --bridge <control-bridge.json> <子命令> ...（文件不存在：${BRIDGE_FILE:-空}）" >&2
+    exit 3
+  fi
+  shift 2
+fi
+
 PORT="${BOSSCLAW_CONTROL_PORT:-17650}"
 TOKEN="${BOSSCLAW_CONTROL_TOKEN:-}"
-INFO="${BOSSCLAW_CONTROL_BRIDGE_FILE:-$HOME/Library/Application Support/BossClaw/control-bridge.json}"
-[ -f "$INFO" ] || INFO="${TMPDIR:-/tmp}/bossclaw-control-bridge.json"
+INFO="${BRIDGE_FILE:-${BOSSCLAW_CONTROL_BRIDGE_FILE:-$HOME/Library/Application Support/BossClaw/control-bridge.json}}"
+[ -n "$BRIDGE_FILE" ] || [ -f "$INFO" ] || INFO="${TMPDIR:-/tmp}/bossclaw-control-bridge.json"
 
 # 显式给了 PORT+TOKEN 就不必读 info 文件；否则优先 source 桥写的 .env（零解析开销），
 # 兼容旧版本没有 .env 的情况再回落 python 解析 JSON。
