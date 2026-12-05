@@ -124,7 +124,9 @@ function startControlBridge({ app, getWindow, log = () => {} }) {
     return a.length === b.length && crypto.timingSafeEqual(a, b);
   };
   try {
-    infoFile = path.join(app.getPath('userData'), 'control-bridge.json');
+    // 允许重定向信息文件：沙箱/CI 里 userData 目录不可写（EPERM），此时桥能起但 agent 拿不到 token，
+    // 日志却仍说「已监听」——这会伪装成连接成功。BOSSCLAW_CONTROL_INFO_FILE 指定可写路径即可。
+    infoFile = process.env.BOSSCLAW_CONTROL_INFO_FILE || path.join(app.getPath('userData'), 'control-bridge.json');
   } catch {
     infoFile = path.join(os.tmpdir(), 'bossclaw-control-bridge.json');
   }
