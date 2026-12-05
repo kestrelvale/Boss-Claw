@@ -359,12 +359,18 @@ function stampForFile() {
   return `${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
 }
 
+/** 快照文件名去重计数器（见 rotateIndexSnapshot 内的注释） */
+let snapshotSeq = 0;
+
 /** 索引时间轮转：写新索引前，把当前完好索引留一份快照，最多保留 SNAPSHOT_KEEP 份 */
 function rotateIndexSnapshot() {
   const cur = readJsonFile(indexPath());
   if (cur.status !== 'ok') return;
   ensureDir(snapshotsDir());
-  const name = `index-${stampForFile()}-${Date.now().toString(36)}.json`;
+  // 名字里的毫秒+进程内自增：只靠 Date.now() 时，同一毫秒内的连续写入会撞名互相覆盖，
+  // 快照份数会比 SNAPSHOT_KEEP 少（真机表现为「轮转保留 24 份」偶发 18 份），备份静默缺失。
+  snapshotSeq = (snapshotSeq + 1) % 1_000_000;
+  const name = `index-${stampForFile()}-${Date.now().toString(36)}-${snapshotSeq}.json`;
   try { fs.copyFileSync(indexPath(), path.join(snapshotsDir(), name)); } catch { /* 快照失败不阻断主流程 */ }
   try {
     const files = fs.readdirSync(snapshotsDir())
