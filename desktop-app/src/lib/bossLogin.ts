@@ -62,6 +62,8 @@ export async function checkBossLoginDetail(): Promise<BossLoginDetail> {
       state?: string;
       riskCode?: string | number | null;
       staleReason?: string | null;
+      riskStaleReason?: string | null;
+      proxyHint?: string | null;
       probe?: { state?: string; code?: string | number | null; message?: string | null; at?: number | null } | null;
     } | null | undefined;
     if (!res) return unknown;
@@ -71,7 +73,9 @@ export async function checkBossLoginDetail(): Promise<BossLoginDetail> {
       loggedIn: Boolean(res.loggedIn),
       state,
       riskCode: res.riskCode != null ? String(res.riskCode) : null,
-      riskMessage: (probe && probe.message) || (res.staleReason ? String(res.staleReason) : null),
+      // 主进程在风控时会带上「检测到系统代理 …：若开着 VPN/代理请先关掉」的提示
+      riskMessage:
+        (probe && probe.message) || res.riskStaleReason || (res.staleReason ? String(res.staleReason) : null),
       at: (probe && typeof probe.at === 'number' ? probe.at : null),
     };
   } catch {

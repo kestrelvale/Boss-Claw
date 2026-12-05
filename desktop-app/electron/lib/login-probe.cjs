@@ -15,6 +15,13 @@ const BOSS_PROBE_URL =
 /** 多久探一次（避免每次登录检测都打接口，风控环境下频繁请求会加重风险） */
 const PROBE_FLOOR_MS = 10 * 60 * 1000;
 
+/**
+ * 命中风控后的重探间隔：6 小时。
+ * 2026-12-06 用户明确要求：风控状态下每 10 分钟再打一次 BOSS 接口，等于被警告了还在敲门，
+ * 会把「环境异常」继续推向「账户异常行为」。风控期间只允许低频确认是否解封。
+ */
+const RISK_PROBE_FLOOR_MS = 6 * 60 * 60 * 1000;
+
 /** 只认证据强的风控码；其它码归类 unknown，不改状态（宁可不判，不可误判） */
 function classifyProbe(httpStatus, bodyText) {
   const s = Number(httpStatus) || 0;
@@ -37,11 +44,12 @@ function classifyProbe(httpStatus, bodyText) {
   return { state: 'unknown', code: Number.isFinite(code) ? code : null, message, evidence: 'unclassified' };
 }
 
-/** 是否该发起探针：首次必探；失败后按 floor 节流；ok 结果也节流到 floor */
-function shouldProbe(lastProbe) {
+/** 是否该发起探针：首次必探；之后按 floor 节流（风控态传 RISK_PROBE_FLOOR_MS，拉长到 6 小时） */
+function shouldProbe(lastProbe, floorMs) {
   const at = Number(lastProbe && lastProbe.at) || 0;
   if (!at) return true;
-  return Date.now() - at >= PROBE_FLOOR_MS;
+  const floor = Number(floorMs) > 0 ? Number(floorMs) : PROBE_FLOOR_MS;
+  return Date.now() - at >= floor;
 }
 
 /** stale 文件里的原因串：`risk_control:37:环境存在异常` */
@@ -59,4 +67,7 @@ function parseRiskReason(reason) {
   return { code: Number.isFinite(code) ? code : null, message: i >= 0 ? rest.slice(i + 1) : rest };
 }
 
-module.exports = { BOSS_PROBE_URL, PROBE_FLOOR_MS, classifyProbe, shouldProbe, riskStaleReason, parseRiskReason };
+module.exports = {
+  BOSS_PROBE_URL, PROBE_FLOOR_MS, RISK_PROBE_FLOOR_MS,
+  classifyProbe, shouldProbe, riskStaleReason, parseRiskReason,
+};

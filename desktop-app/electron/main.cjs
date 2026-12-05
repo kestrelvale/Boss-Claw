@@ -989,8 +989,122 @@ safeHandle('jc:camoufox-restart', async (_event, platform) => {
 const { validateOutboundText } = require('./lib/outbound-text.cjs');
 // 缺陷 D3：登录「可用性」探针（纯判定在 lib 里，这里只负责联网与落盘）
 const {
-  BOSS_PROBE_URL, classifyProbe, shouldProbe, riskStaleReason, parseRiskReason,
+  BOSS_PROBE_URL, classifyProbe, shouldProbe, riskStaleReason, parseRiskReason, RISK_PROBE_FLOOR_MS,
 } = require('./lib/login-probe.cjs');
+
+// ===== 单身份约束（2026-12-06 用户要求）=====
+// 同一个招聘账号只允许一个「登录指纹」：内置浏览器（persist:bossclaw）为准。
+// 规则：
+//   1) 内置浏览器已登录时，禁止再从隐身引擎（Camoufox / 外部 CDP 浏览器）登录，避免同号双指纹、反复登录；
+//   2) 任一引擎要访问 BOSS 前，先把内置浏览器的 Cookie 同步过去，保证会话与软件里的登录态完全一致；
+//   3) 隐身引擎登录成功后，把它的 Cookie 反向同步回内置浏览器，两边永远只保留一份会话；
+//   4) 登录环境（系统代理）变化时拒绝继续，避免出口 IP 与登录时不一致。
+const BOSS_TOUCHING_ACTIONS = new Set(['search', 'send', 'chat', 'chatWatch', 'login']);
+const BOSS_LOGIN_MIN_GAP_MS = 3 * 60 * 1000;
+let lastBossLoginAt = 0;
+
+function camoufoxCookiePath() {
+  return path.join(os.homedir(), '.bossclaw', 'camoufox-cookies.json');
+}
+
+/** 把 Electron cookie（persist:bossclaw）转成 Playwright storageState 结构，只留 zhipin 域 */
+function toStorageState(cookies) {
+  const list = (cookies || [])
+    .filter((c) => c && c.name && String(c.domain || '').includes('zhipin'))
+    .map((c) => ({
+      name: c.name,
+      value: String(c.value || ''),
+      domain: c.domain,
+      path: c.path || '/',
+      expires: typeof c.expirationDate === 'number' ? c.expirationDate : -1,
+      size: String(c.value || '').length,
+      httpOnly: Boolean(c.httpOnly),
+      secure: Boolean(c.secure),
+      session: !c.expirationDate,
+    }));
+  return { cookies: list, origins: [] };
+}
+
+/** 内置浏览器 → 隐身引擎。返回同步了多少条。 */
+async function syncWebviewCookiesToCamoufox(ses) {
+  try {
+    const all = await ses.cookies.get({});
+    const state = toStorageState(all);
+    if (!state.cookies.length) return { ok: false, count: 0, message: '内置浏览器没有 BOSS 会话可同步' };
+    const file = camoufoxCookiePath();
+    const dir = path.dirname(file);
+    if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
+    if (fs.existsSync(file)) {
+      // 覆盖前留一份备份，出问题能回退（复盘 A1 的教训：不可恢复的覆盖比不备份更糟）
+      try { fs.copyFileSync(file, file.replace(/\.json$/, '.backup.json')); } catch {}
+    }
+    fs.writeFileSync(file, JSON.stringify(state, null, 2));
+    dlog('info', 'cookies synced webview->camoufox', { count: state.cookies.length });
+    return { ok: true, count: state.cookies.length, message: `已同步 ${state.cookies.length} 条会话到隐身引擎` };
+  } catch (e) {
+    dlog('warn', 'sync webview cookies failed', { message: e?.message });
+    return { ok: false, count: 0, message: String(e?.message || e) };
+  }
+}
+
+/** 隐身引擎登录成功 → 反向写入内置浏览器，保证两边只有一份会话 */
+async function syncCamoufoxCookiesToWebview(ses) {
+  try {
+    const file = camoufoxCookiePath();
+    if (!fs.existsSync(file)) return { ok: false, count: 0 };
+    const state = JSON.parse(fs.readFileSync(file, 'utf8'));
+    let n = 0;
+    for (const c of (state.cookies || [])) {
+      if (!c || !c.name || !String(c.domain || '').includes('zhipin')) continue;
+      try {
+        await ses.cookies.set({
+          url: 'https://' + String(c.domain).replace(/^\./, '') + (c.path || '/'),
+          name: c.name, value: String(c.value || ''),
+          domain: c.domain, path: c.path || '/',
+          secure: Boolean(c.secure), httpOnly: Boolean(c.httpOnly),
+          expirationDate: typeof c.expires === 'number' && c.expires > 0 ? c.expires : undefined,
+        });
+        n += 1;
+      } catch {}
+    }
+    dlog('info', 'cookies synced camoufox->webview', { count: n });
+    return { ok: n > 0, count: n };
+  } catch (e) {
+    return { ok: false, count: 0 };
+  }
+}
+
+/** 登录环境快照（系统代理），用于「出口 IP 不一致」检测 */
+function loginEnvPath() { return path.join(os.homedir(), '.bossclaw', 'login-env.json'); }
+async function currentProxyLine(ses) {
+  try {
+    const r = await ses.resolveProxy('https://www.zhipin.com');
+    return String(r || '');
+  } catch { return ''; }
+}
+async function recordLoginEnv(ses) {
+  try {
+    const proxy = await currentProxyLine(ses);
+    const file = loginEnvPath();
+    fs.mkdirSync(path.dirname(file), { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ at: Date.now(), proxy }));
+    return proxy;
+  } catch { return ''; }
+}
+function readLoginEnv() {
+  try {
+    if (!fs.existsSync(loginEnvPath())) return null;
+    return JSON.parse(fs.readFileSync(loginEnvPath(), 'utf8'));
+  } catch { return null; }
+}
+/** 代理是不是和登录时同一个（DIRECT 视为无代理；有变化就认为出口 IP 可能变了） */
+async function proxyConsistentWithLogin(ses) {
+  const env = readLoginEnv();
+  const now = await currentProxyLine(ses);
+  if (!env || !env.proxy) return { ok: true, changed: false, now };
+  const same = String(env.proxy) === String(now);
+  return { ok: same, changed: !same, was: env.proxy, now };
+}
 
 safeHandle('jc:camoufox-call', async (_event, action, payload) => {
   // 只有携带「要发出去的文字」的动作才校验：send（招呼语）、chat（聊天回复）、chatWatch+cmd=send（跟聊回复）
@@ -1003,6 +1117,51 @@ safeHandle('jc:camoufox-call', async (_event, action, payload) => {
     }
     // 从对象里取出的正确文本回写给桥，避免桥侧自己再 stringify 出 [object Object]
     payload = Object.assign({}, payload, { text: check.text });
+  }
+  // ── 单身份约束（2026-12-06 用户要求）────────────────────────────────
+  // 只在会碰 BOSS 的动作上检查；platforms/progress/logout/clear 这类本地或清理动作放行。
+  const bossSes = session.fromPartition('persist:bossclaw');
+  let identitySync = null;
+  if (BOSS_TOUCHING_ACTIONS.has(action)) {
+    const envCheck = await proxyConsistentWithLogin(bossSes);
+    if (envCheck.changed) {
+      dlog('warn', 'login env changed, refuse boss action', { action, ...envCheck });
+      return {
+        ok: false,
+        code: 'LOGIN_ENV_CHANGED',
+        error: `登录环境变了（代理 ${envCheck.was || 'DIRECT'} → ${envCheck.now || 'DIRECT'}），出口 IP 可能不一致。` +
+          '先把 VPN/代理关掉或固定成一个，再重新登录；否则同一个账号会被判「环境异常」。',
+      };
+    }
+    const wvCookies = await bossSes.cookies.get({});
+    const wvLoggedIn = wvCookies.some((c) => c && String(c.domain || '').includes('zhipin') && c.name === 'wt2' && c.value);
+    // 约束 4：不允许短时间反复登录（每次都换一次会话，风控最喜欢这个特征）
+    if (action === 'login') {
+      const gap = Date.now() - lastBossLoginAt;
+      if (gap < BOSS_LOGIN_MIN_GAP_MS) {
+        return {
+          ok: false,
+          code: 'LOGIN_TOO_FREQUENT',
+          error: `刚登录过一次（${Math.round(gap / 1000)} 秒前），3 分钟内不允许重复登录。` +
+            '反复扫码/反复登录本身就是风控特征；确认登录态没生效时先看「设置 → 招聘平台」的状态说明。',
+        };
+      }
+      lastBossLoginAt = Date.now();
+    }
+    if (action === 'login' && wvLoggedIn) {
+      return {
+        ok: false,
+        code: 'SINGLE_IDENTITY',
+        error: '内置浏览器已经登录了。同一个账号再开隐身引擎登录，会留下两个指纹、还可能触发反复登录风控。' +
+          '要么直接用内置浏览器，要么先在「设置 → 招聘平台」退出内置登录再来。',
+      };
+    }
+    if (action !== 'login') {
+      identitySync = await syncWebviewCookiesToCamoufox(bossSes);
+      if (!identitySync.ok) {
+        dlog('warn', 'cookie sync skipped, boss action continues', identitySync);
+      }
+    }
   }
   const python = await detectPython();
   if (!python) return { ok: false, error: '未检测到 Python 环境' };
@@ -1028,6 +1187,13 @@ safeHandle('jc:camoufox-call', async (_event, action, payload) => {
       signal: AbortSignal.timeout((action === 'login' ? 360 : action === 'chatWatch' ? 400 : 240) * 1000),
     });
     const data = await res.json();
+    // 隐身引擎登录成功 → 反向同步回内置浏览器并记下登录环境（代理），全程只保留一份会话
+    if (action === 'login' && data && data.ok) {
+      try {
+        await syncCamoufoxCookiesToWebview(bossSes);
+        await recordLoginEnv(bossSes);
+      } catch (e) { dlog('warn', 'post-login sync failed', { message: e?.message }); }
+    }
     // 登录态真实性（问题 A3）：桥侧 code=31 明确表示「未登录 / 登录已失效」。
     // cookie 存在 ≠ 登录有效 —— wt2 可能是服务端已作废的残留。把「最近一次操作被判定未登录」
     // 记到 userData，供 jc:boss-login 做三态判定，避免 UI 长期显示「已登录」而投递静默失败。
@@ -3116,6 +3282,18 @@ safeHandle('jc:boss-login', async () => {
     // ⚠️ 风控原因与「登录失效」是两类：不能把「账号被风控」误报成「需要重新扫码」
     // （用户重扫一百次也不会好，反而会把真问题掩盖成登录问题）。
     const loginStale = Boolean(stale) && !riskStale;
+    // 教训（2026-12-06 用户确认）：BOSS 的「安全验证 / 环境异常」在本机最常见诱因是开着 VPN/代理，
+    // 出口 IP 变了被判定环境可疑。所以命中风控时主动报一次系统代理，提示用户先关 VPN，
+    // 而不是让用户一遍遍重扫码（重扫解决不了 IP 问题）。
+    let proxyHint = null;
+    if (riskStale) {
+      try {
+        const resolved = await ses.resolveProxy('https://www.zhipin.com');
+        const m = /PROXY\s+([^\s;]+)/i.exec(String(resolved || ''));
+        if (m && m[1] && !/^direct/i.test(m[1])) proxyHint = m[1];
+      } catch { /* 取不到代理信息不影响登录判定 */ }
+    }
+    const PROXY_TIP = '（检测到系统代理 %s：若开着 VPN/代理，请先关掉再试，重扫码解决不了 IP 异常）';
     let state = 'logged_out';
     if (wt2 && wt2.value) {
       if (cookieExpired || loginStale) {
@@ -3130,13 +3308,18 @@ safeHandle('jc:boss-login', async () => {
     // ── 可用性探针（缺陷 D3）：logged_in 只代表「本地有凭证」，真正确认「还能用」要打一次只读接口。
     // 探针按 floor 节流；风控态也定期重探，解封后能自动恢复成 logged_in。
     let probe = null;
-    if ((state === 'logged_in' || state === 'risk_control') && shouldProbe(lastBossProbe)) {
+    // 风控态把重探间隔拉到 6 小时：被警告后还每 10 分钟打接口，只会把「环境异常」推向「账户异常行为」
+    const probeFloor = (riskStale || (lastBossProbe && lastBossProbe.result && lastBossProbe.result.state === 'risk_control'))
+      ? RISK_PROBE_FLOOR_MS
+      : undefined;
+    if ((state === 'logged_in' || state === 'risk_control') && shouldProbe(lastBossProbe, probeFloor)) {
       probe = await probeBossAvailability(ses, all);
       lastBossProbe = { at: Date.now(), result: probe };
       if (probe.state === 'risk_control') {
         writeLoginStale(riskStaleReason(probe));
         state = 'risk_control';
-        dlog('warn', 'boss login risk control', { code: probe.code, message: probe.message });
+        if (proxyHint) probe.message = String(probe.message || '') + PROXY_TIP.replace('%s', proxyHint);
+        dlog('warn', 'boss login risk control', { code: probe.code, message: probe.message, proxy: proxyHint });
       } else if (probe.state === 'login_expired') {
         writeLoginStale(`探针判定登录失效：${probe.message || ''}`);
         state = 'login_expired';
@@ -3145,11 +3328,22 @@ safeHandle('jc:boss-login', async () => {
         state = 'logged_in';
       }
     }
+    // 记录「登录时的出口环境」，之后代理一变就拒绝碰 BOSS（避免同账号 IP 不一致）
+    if (state === 'logged_in') {
+      try {
+        const recorded = readLoginEnv();
+        const proxyNow = await currentProxyLine(ses);
+        if (!recorded || String(recorded.proxy) !== String(proxyNow)) await recordLoginEnv(ses);
+      } catch { /* 记录失败不影响登录判定 */ }
+    }
     return {
       loggedIn: state === 'logged_in',
       state,
       probe,
       riskCode: probe && probe.state === 'risk_control' ? probe.code : (riskStale ? riskStale.code : null),
+      // 无探针时（节流期）也给风控原因补上代理提示，保证界面口径一致
+      riskStaleReason: riskStale && proxyHint ? String(riskStale.reason || '') + PROXY_TIP.replace('%s', proxyHint) : null,
+      proxyHint,
       cookie: Boolean(wt2),
       cookieExpired,
       staleAt: stale ? stale.at : null,

@@ -188,6 +188,9 @@ export default function Settings({ isVisible = true }: { isVisible?: boolean }) 
     updateProfile,
     removeProfile,
   } = useSettingsStore();
+  // 缺陷 D-2/D-3 根因：设置页原先只看 webview 的 cookie 是否存在就显示「已登录」，
+  // 但 cookie 齐全 ≠ 服务端认（BOSS 会以 36/37 拒绝请求）。首页已改成风控优先，这里同样以风控为准。
+  const bossRisk = useAppStore((s) => s.bossRisk);
   const theme = useAppStore((s) => s.theme);
   const setTheme = useAppStore((s) => s.setTheme);
   const setRoute = useAppStore((s) => s.setRoute);
@@ -1202,6 +1205,9 @@ export default function Settings({ isVisible = true }: { isVisible?: boolean }) 
                 const st = cfxPlatforms[p];
                 const cfxLoggedIn = Boolean(st?.engine?.loggedIn);
                 const wvLoggedIn = Boolean(webviewPlatforms[p]);
+                // 仅在 BOSS 平台叠加风控态：风控下 cookie 仍在，但实际不可用，必须显示「重新登录」
+                const riskHere = p === 'boss' ? bossRisk : null;
+                const wvStale = wvLoggedIn && Boolean(riskHere);
                 const enabled = platformEnabled(config, p);
                 const pri = platformPriority(config, p);
                 // 至少启用一个平台的约束：唯一仍启用的平台禁止取消勾选（UI 禁用 + togglePlatformEnabled 逻辑兜底）
@@ -1245,10 +1251,10 @@ export default function Settings({ isVisible = true }: { isVisible?: boolean }) 
                       <Button
                         size="small"
                         icon={<QrcodeOutlined />}
-                        disabled={wvLoggedIn}
+                        disabled={wvLoggedIn && !wvStale}
                         onClick={() => onPlatformLogin(p)}
                       >
-                        {wvLoggedIn ? '已登录' : '扫码登录'}
+                        {wvStale ? '重新登录' : wvLoggedIn ? '已登录' : '扫码登录'}
                       </Button>
                       <Button
                         size="small"
@@ -1294,7 +1300,11 @@ export default function Settings({ isVisible = true }: { isVisible?: boolean }) 
                         <tr>
                           <td style={{ padding: '4px 8px' }}>工作台（内置浏览器）</td>
                           <td style={{ padding: '4px 8px' }}>
-                            <Tag color={wvLoggedIn ? 'green' : 'default'} style={{ margin: 0 }}>{wvLoggedIn ? '已登录' : '未登录'}</Tag>
+                            <Tooltip title={wvStale ? riskHere!.message : ''}>
+                              <Tag color={wvStale ? 'red' : wvLoggedIn ? 'green' : 'default'} style={{ margin: 0 }}>
+                                {wvStale ? `风控 ${riskHere!.code} · 需重新登录` : wvLoggedIn ? '已登录' : '未登录'}
+                              </Tag>
+                            </Tooltip>
                           </td>
                         </tr>
                         <tr>

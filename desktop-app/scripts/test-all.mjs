@@ -52,6 +52,7 @@ const SUITES = [
   'login-probe-regression.mjs',
   // 缺陷 D4：点击成功 ≠ 采集发生（同事故 A5），必须比对采集指纹并给出归因
   'collect-watch-regression.mjs',
+  'single-identity-regression.mjs',
   'control-confirm-audit-regression.mjs', // 第23轮：控制桥「显式确认 + 审计」
   'e2e-chain-mock.mjs',                   // 第23轮：全链路 E2E（夹具浏览器层，真 runtime+真守卫）
   // 缺陷 D-2/D-3/D-4：登录三态映射 + 守卫退避（10 分钟不重试，避免 15s 心跳刷屏）
