@@ -368,6 +368,53 @@ def _acquire_profile(platform: str) -> tuple:
     return None, tmp, tmp
 
 
+def _cdp_endpoint() -> str:
+    """外部 CDP 端点（用户自己开着的浏览器，如 ego lite / Chrome），用于复用真实登录态。
+
+    优先级：环境变量 BOSSCLAW_CDP_ENDPOINT → ~/.bossclaw/cdp-endpoint 文件首行。
+    取不到就返回 ''（继续走原来的 Camoufox 内核路径，行为不变）。
+    """
+    raw = os.environ.get('BOSSCLAW_CDP_ENDPOINT') or ''
+    if not raw.strip():
+        try:
+            raw = (Path.home() / '.bossclaw' / 'cdp-endpoint').read_text(encoding='utf-8')
+        except Exception:
+            raw = ''
+    raw = raw.strip()
+    if not raw:
+        return ''
+    if raw.startswith('ws://') or raw.startswith('wss://'):
+        return raw
+    if raw.isdigit():
+        return f'http://127.0.0.1:{raw}'
+    if not raw.startswith('http'):
+        raw = f'http://{raw}'
+    return raw.rstrip('/')
+
+
+@contextmanager
+def _cdp_page(endpoint: str):
+    """连到「已经开着」的浏览器，yield 一个 page；退出只断开连接，**不关闭用户浏览器**。"""
+    from playwright.sync_api import sync_playwright
+    pw = sync_playwright().start()
+    try:
+        browser = pw.chromium.connect_over_cdp(endpoint)
+    except BaseException as exc:  # noqa: BLE001
+        pw.stop()
+        raise _LaunchError(f'CDP 连接失败（{endpoint}）：{exc}') from exc
+    try:
+        ctxs = getattr(browser, 'contexts', None) or []
+        ctx = ctxs[0] if ctxs else browser.new_context()
+        pages = [p for p in ctx.pages if (p.url or '').startswith('http')]
+        page = pages[0] if pages else ctx.new_page()
+        yield page
+    finally:
+        try:
+            pw.stop()  # 只断开自己发起的连接
+        except Exception:
+            pass
+
+
 @contextmanager
 def _browser_page(kwargs: dict):
     """启动浏览器并 yield 一个 page；**只有启动阶段**失败才抛 `_LaunchError`。"""
@@ -411,6 +458,13 @@ def open_browser(os_name: str | None = None, headless: bool = False, platform: s
     此时自动降级为一次性目录 + **同一套固定指纹**：登录态仍由 Cookie 注入保证，
     只是丢掉浏览器本地存储（不影响登录与投递）。
     """
+    cdp = _cdp_endpoint()
+    if cdp:
+        log('🔌', f'使用外部 CDP 会话：{cdp}（复用真实浏览器登录态，不启动 Camoufox）')
+        with _cdp_page(cdp) as page:
+            yield page
+        return
+
     kernel = detect_kernel()
     if kernel["kind"] != "camoufox":
         raise RuntimeError(kernel.get("message") or "隐身引擎未就绪：请先安装 Camoufox 内核")
