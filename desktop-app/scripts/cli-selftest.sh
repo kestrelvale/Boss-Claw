@@ -29,6 +29,11 @@ ck "logs 条数"                '"maxLogs":5'               "$(./bossclaw logs 5
 ck "config get"               '"executionMode": "review"' "$(./bossclaw config get)"
 ck "config set 数字转 number"  '"maxActionsPerMinute": 30'  "$(./bossclaw config set maxActionsPerMinute 30)"
 ck "config set 布尔"           '"chatWatch": true'          "$(./bossclaw config set chatWatch true)"
+# D-1：mcp-config 必须吐可直接粘贴的片段（指向打包内启动器，且带 userData）
+ck "mcp-config 输出 mcpServers" '"mcpServers"'           "$(./bossclaw mcp-config)"
+ck "mcp-config 指向启动器"       'bossclaw-mcp.sh'        "$(./bossclaw mcp-config)"
+ck "mcp-config 带 BOSSCLAW_USERDATA" 'BOSSCLAW_USERDATA' "$(./bossclaw mcp-config)"
+ck "mcp-config 是合法 JSON"      '"command"'              "$(./bossclaw mcp-config | python3 -c 'import json,sys;print(json.dumps(json.load(sys.stdin)))' 2>/dev/null)"
 ./bossclaw deliver 2>/dev/null; [ $? -eq 3 ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "  ✗ 缺参数应退 3"; }
 # .env 快路径：与 info 文件等价
 printf 'BOSSCLAW_CONTROL_PORT=%s\nBOSSCLAW_CONTROL_TOKEN=%s\n' "$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['port'])" "$INFO")" "mock-token" > "$INFO.env"

@@ -137,6 +137,7 @@ function snapshotState(): Record<string, unknown> {
       engineStatus: app.engineStatus,
       bridgeStatus: app.bridgeStatus,
       bossLoggedIn: app.bossLoggedIn,
+      bossRisk: app.bossRisk,
       sidebarCollapsed: app.sidebarCollapsed,
       currentAction: app.currentAction,
       pauseRemainMin: pausedUntil > now ? Math.ceil((pausedUntil - now) / 60000) : 0,

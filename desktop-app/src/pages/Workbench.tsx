@@ -38,7 +38,7 @@ import { MATCH_SCORE_COLOR } from '@/lib/bossclaw/statsAggregate';
 import { isJdKeywordExcluded } from '@/lib/bossclaw/jdKeywordFilter';
 import { checkJobExpiry, isExpiryFilterEnabled, PLATFORM_EXPIRY_DEFAULT } from '@/lib/bossclaw/jobExpiry';
 import { makePendingItem, jobUrlKey, sameJobSoft } from '@/store/useDataStore';
-import { checkBossLogin } from '@/lib/bossLogin';
+import { checkBossLoginDetail } from '@/lib/bossLogin';
 import { stageToPhase, taskStageMetaFor } from '@/lib/bossclaw/taskState';
 import { jobCardStatus, scoreChip, JOB_ACTION_TIPS } from '@/lib/bossclaw/statusMeta';
 import { formatMetaLine, cleanTitle, decodeSalaryDigits } from '@/lib/bossclaw/jobDisplay';
@@ -430,8 +430,27 @@ export default function Workbench() {
     if (useSettingsStore.getState().config.engineMode === 'cloak') return true;
     let v = useAppStore.getState().bossLoggedIn;
     if (v !== true) {
-      // 权威复核：缓存态可能因「DOM 误报 / 启动时序」停留在 false，现场重读 wt2 cookie 再定
-      try { v = await checkBossLogin(); useAppStore.getState().setBossLoggedIn(v); } catch { v = false; }
+      // 权威复核：缓存态可能因「DOM 误报 / 启动时序」停留在 false，现场重读 cookie + 服务端只读探针再定。
+      // 缺陷 D2/D3：此前只看 cookie 存在与否，「账号被风控」被显示成「已登录」，投递却全部失败；
+      // 现在按主进程三态（logged_in / login_expired / risk_control）分别提示，风控态不再误导用户去重扫。
+      try {
+        const d = await checkBossLoginDetail();
+        v = d.loggedIn;
+        useAppStore.getState().setBossLoggedIn(v);
+        useAppStore.getState().setBossRisk(
+          d.state === 'risk_control'
+            ? { code: d.riskCode || '37', message: d.riskMessage || '您的环境存在异常.', at: d.at || Date.now() }
+            : null,
+        );
+        if (d.state === 'risk_control') {
+          message.error(`BOSS 环境异常（风控 ${d.riskCode || '37'}）：${d.riskMessage || '您的环境存在异常.'} 请在右侧浏览器人工登录并过掉验证码，冷却后再投递`);
+          return false;
+        }
+        if (d.state === 'login_expired') {
+          message.warning('BOSS 登录已过期，请在右侧浏览器重新登录后重试');
+          return false;
+        }
+      } catch { v = false; }
     }
     if (v) return true;
     message.warning(v === false ? '请先在右侧浏览器登录 BOSS 直聘，未登录不能启动' : '正在检测 BOSS 登录状态，请稍候再试');

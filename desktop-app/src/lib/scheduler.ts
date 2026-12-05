@@ -27,6 +27,15 @@ let started = false;
 let tickTimer: ReturnType<typeof setInterval> | null = null;
 /** M-33：正在执行中的定时任务 id（防止异步动作进行期间重复进入同一目标时刻） */
 const pendingRun = new Set<string>();
+/**
+ * 缺陷 D-4：守卫拦截是**确定性**结论（auto 未二次确认 / 冷却期 / 非活跃时段 / 日上限），
+ * 15s 心跳在 90s 容差窗口内会重试 6 次，每次都必然被同样拦下 → 同一触发刷 6 条 warn（真机已复现）。
+ * 给被守卫拦下的条目加 10 分钟退避：退避期内 tick 直接跳过、不再写日志。
+ * 瞬态原因（已有批量沟通在运行）**不退避**，仍需在窗口内重试。
+ * ponytail: 固定 10 分钟退避；若将来要按原因分级（如冷却期应等到冷却结束）再扩展。
+ */
+const GUARD_BACKOFF_MS = 10 * 60_000;
+const guardBlockedUntil = new Map<string, number>();
 
 function parseMinute(t: string): number {
   const m = String(t || '').match(/^(\d{1,2}):(\d{1,2})/);
@@ -86,13 +95,16 @@ async function fireAction(entry: ScheduleEntry): Promise<boolean> {
       const guardCfg = useSettingsStore.getState().config;
       const gate = checkDeliveryGuards(guardCfg, (targetPlatforms(entry) ?? [])[0] ?? 'boss', useDataStore.getState().pending);
       if (!gate.ok) {
+        // D-4：确定性拦截 → 记一次日志并进入退避，避免 15s 心跳在容差窗口内重复刷屏。
+        guardBlockedUntil.set(entry.id, Date.now() + GUARD_BACKOFF_MS);
         useRuntimeLogsStore.getState().addChatLog({
           level: 'warn',
           stage: 'system',
-          msg: `⏰ 定时任务「${entry.name}」触发被投递守卫拦下（${gate.kind}）：${gate.msg}`,
+          msg: `⏰ 定时任务「${entry.name}」触发被投递守卫拦下（${gate.kind}）：${gate.msg}（${Math.round(GUARD_BACKOFF_MS / 60000)} 分钟内不再重试）`,
         });
         return false;
       }
+      guardBlockedUntil.delete(entry.id);
       const maxCount = Math.max(0, Number(entry.limitPerRun) || 0);
       useAutoChatStore.getState().start({
         platforms: targetPlatforms(entry),
@@ -156,6 +168,8 @@ function tick(): void {
         // M-33：改为「真正触发后才记账 lastRunStamp」。
         // 用模块级 pendingRun 防止异步动作进行期间重复进入（替代原「先记账」的互斥作用）。
         if (pendingRun.has(entry.id)) continue;
+        // D-4：处于守卫退避期 → 直接跳过（不写日志、不记账），避免同一触发每 15s 重复刷屏。
+        if ((guardBlockedUntil.get(entry.id) ?? 0) > Date.now()) continue;
         pendingRun.add(entry.id);
         // P30：单条触发异常不得影响其余条目与整个间隔循环（网络/备份失败等）
         void fireAction(entry)

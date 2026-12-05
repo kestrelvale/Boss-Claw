@@ -88,6 +88,14 @@
       {
         "from": "resources/docs/使用前必读.md",
         "to": "docs/使用前必读.md"
+      },
+      {
+        "from": "../mcp/bossclaw-mcp",
+        "to": "mcp/bossclaw-mcp",
+        "filter": [
+          "**/*",
+          "!test/**"
+        ]
       }
     ],
     "win": {

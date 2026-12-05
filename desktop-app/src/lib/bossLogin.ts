@@ -38,7 +38,48 @@ export async function checkAllPlatformsLogin(): Promise<{ loggedIn: boolean; pla
   }
 }
 
+/** BOSS 登录三态细节（缺陷 D2/D3）：由主进程判定，含风控码与探针时间，UI 据此分档提示。 */
+export type BossLoginDetail = {
+  loggedIn: boolean;
+  state: 'logged_in' | 'login_expired' | 'risk_control' | 'logged_out' | 'unknown';
+  riskCode: string | null;
+  riskMessage: string | null;
+  at: number | null;
+};
+
+/**
+ * 取 BOSS 登录细节。
+ * 判定权威在主进程（jc:boss-login：cookie 存在性 + 过期 + 历史 code=31 + 只读探针），
+ * 渲染进程不再自己猜——「cookie 在 = 已登录」是本项目已修复过的假阳性（问题 A3）。
+ */
+export async function checkBossLoginDetail(): Promise<BossLoginDetail> {
+  const unknown: BossLoginDetail = { loggedIn: false, state: 'unknown', riskCode: null, riskMessage: null, at: null };
+  try {
+    const fn = window.electron?.bossLogin;
+    if (typeof fn !== 'function') return { ...unknown, state: 'logged_out' };
+    const res = (await fn()) as {
+      loggedIn?: boolean;
+      state?: string;
+      riskCode?: string | number | null;
+      staleReason?: string | null;
+      probe?: { state?: string; code?: string | number | null; message?: string | null; at?: number | null } | null;
+    } | null | undefined;
+    if (!res) return unknown;
+    const state = (res.state || (res.loggedIn ? 'logged_in' : 'logged_out')) as BossLoginDetail['state'];
+    const probe = res.probe || null;
+    return {
+      loggedIn: Boolean(res.loggedIn),
+      state,
+      riskCode: res.riskCode != null ? String(res.riskCode) : null,
+      riskMessage: (probe && probe.message) || (res.staleReason ? String(res.staleReason) : null),
+      at: (probe && typeof probe.at === 'number' ? probe.at : null),
+    };
+  } catch {
+    return unknown;
+  }
+}
+
 /** BOSS 直聘单独登录态（兼容既有调用方：工作台投递前拦截 / 现场复核） */
 export async function checkBossLogin(): Promise<boolean> {
-  return (await checkAllPlatformsLogin()).loggedIn;
+  return (await checkBossLoginDetail()).loggedIn;
 }

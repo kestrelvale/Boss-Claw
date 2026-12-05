@@ -5,7 +5,7 @@ import { useDataStore } from './store/useDataStore';
 import { cssVars } from './theme';
 import { useTheme } from './context/ThemeContext';
 import { bridgeStatus } from './lib/bridgeClient';
-import { checkAllPlatformsLogin } from './lib/bossLogin';
+import { checkAllPlatformsLogin, checkBossLoginDetail } from './lib/bossLogin';
 import { clearAllData } from './lib/storage';
 import { ensureSkillsLoaded } from './lib/bossclaw/skills';
 import { checkForUpdatesDaily, openReleasesPage } from './lib/bossclaw/updateCheck';
@@ -167,6 +167,14 @@ export default function App() {
     const r = await checkAllPlatformsLogin();
     useAppStore.getState().setBossLoggedIn(r.loggedIn);
     useAppStore.getState().setPlatformLogins(r.platforms);
+    // 登录「能用」≠「登录了」：风控 37 时 cookie 齐全但接口全拒（事故 A3 同源）。
+    // 心跳同步 bossRisk，首页徽标/门禁才能看到真实原因，而不是干等用户在别处点一次投递。
+    const d = await checkBossLoginDetail();
+    useAppStore.getState().setBossRisk(
+      d.state === 'risk_control'
+        ? { code: String(d.riskCode ?? ''), message: String(d.riskMessage ?? ''), at: d.at ?? Date.now() }
+        : null,
+    );
   }, []);
   useInterval(checkBoss, 10000, { immediate: true });
 

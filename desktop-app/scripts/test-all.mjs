@@ -52,6 +52,8 @@ const SUITES = [
   'login-probe-regression.mjs',
   // 缺陷 D4：点击成功 ≠ 采集发生（同事故 A5），必须比对采集指纹并给出归因
   'collect-watch-regression.mjs',
+  // 缺陷 D-2/D-3/D-4：登录三态映射 + 守卫退避（10 分钟不重试，避免 15s 心跳刷屏）
+  'login-detail-and-guard-backoff-regression.mjs',
   'home-engine-status-regression.mjs',
   'interview-stages-regression.mjs',
   'reply-eq-prompt-regression.mjs',

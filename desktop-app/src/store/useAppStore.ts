@@ -95,6 +95,8 @@ interface AppState {
   autoAssist: boolean;
   bridgeStatus: 'connected' | 'disconnected';
   bossLoggedIn: boolean | null;
+  /** BOSS 风控态（缺陷 D3）：主进程探针明确判定 37/38 时写入，UI 据此区分「环境异常」与「未登录」 */
+  bossRisk: { code: string; message: string; at: number } | null;
   /** 各平台登录态（boss/猎聘/智联/51job），运行时探测结果，不持久化；null = 检测中 */
   platformLogins: PlatformLogins;
   sidebarCollapsed: boolean;
@@ -116,6 +118,7 @@ interface AppState {
   setAutoAssist: (v: boolean) => void;
   setBridgeStatus: (s: 'connected' | 'disconnected') => void;
   setBossLoggedIn: (v: boolean | null) => void;
+  setBossRisk: (v: { code: string; message: string; at: number } | null) => void;
   setPlatformLogins: (m: PlatformLogins) => void;
   setSidebarCollapsed: (v: boolean) => void;
   toggleSidebarCollapsed: () => void;
@@ -156,6 +159,7 @@ export const useAppStore = create<AppState>()(
         autoAssist: false,
         bridgeStatus: 'disconnected',
         bossLoggedIn: null,
+        bossRisk: null,
         platformLogins: Object.fromEntries(PLATFORM_IDS.map((p) => [p, null])) as PlatformLogins,
         sidebarCollapsed: false,
         docIntroSeen: false,
@@ -181,6 +185,12 @@ export const useAppStore = create<AppState>()(
             engineStatus: deriveEngineStatus(state.autoAssist),
           })),
         setBossLoggedIn: (v) => set({ bossLoggedIn: v }),
+        setBossRisk: (v) =>
+          set((state) => {
+            const p = state.bossRisk;
+            const same = (!p && !v) || (p && v && p.code === v.code && p.message === v.message && p.at === v.at);
+            return same ? state : { bossRisk: v };
+          }),
         // 审查 2026-10-21 C-6：App.tsx 每 10s 心跳一次会传**新对象**，而 zustand 的订阅用
         // Object.is 判定 —— 值没变也会让 StatusBar 等订阅方每 10s 重渲染一次。
         // 这里做一次浅比较：内容相同就不 set（心跳照跑，只是不再制造无意义的渲染）。

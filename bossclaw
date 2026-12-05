@@ -20,6 +20,7 @@
 #   ./bossclaw logs [N]               聊天日志尾部（默认 20 条）
 #   ./bossclaw config get | config set <key> <value>   读/改配置（值自动转 bool/number）
 #   ./bossclaw --bridge <文件> <子命令>   点名连某个桥（多实例/CI 用，优先于环境变量）
+#   ./bossclaw mcp-config            打印可直接粘贴进 MCP 宿主的 .mcp.json 片段（绝对路径）
 #
 # 端口/令牌来源（按优先级）：$BOSSCLAW_CONTROL_PORT / $BOSSCLAW_CONTROL_TOKEN
 #   → $BOSSCLAW_CONTROL_BRIDGE_FILE → <userData>/control-bridge.json → $TMPDIR/bossclaw-control-bridge.json
@@ -117,5 +118,28 @@ PY
         ;;
       *) echo "用法: bossclaw config get | config set <key> <value>" >&2; exit 3 ;;
     esac ;;
-  *) sed -n '2,19p' "$0" | sed 's/^# \{0,1\}//' ;;
+  mcp-config)
+    # D-1：把打包内的 MCP 服务（按需取用，不在 asar 里）以绝对路径吐成 .mcp.json 片段，
+    # 免得用户自己猜路径 / 猜 Node 在哪。打包版自带 Electron，用 ELECTRON_RUN_AS_NODE 跑 .mjs，
+    # 所以 command 指向 .sh 启动器而不是 node。
+    python3 - "$0" "${INFO}" <<'PY'
+import json, os, shutil, sys
+self_path, info = sys.argv[1], sys.argv[2]
+cands = [
+    '/Applications/BossClaw.app/Contents/Resources/mcp/bossclaw-mcp/bin/bossclaw-mcp.sh',
+    os.path.expanduser('~/Applications/BossClaw.app/Contents/Resources/mcp/bossclaw-mcp/bin/bossclaw-mcp.sh'),
+    os.path.join(os.path.dirname(os.path.realpath(self_path)), 'mcp', 'bossclaw-mcp', 'bin', 'bossclaw-mcp.sh'),
+]
+sh = next((c for c in cands if os.path.isfile(c)), None)
+userdata = os.path.dirname(info) if info else os.path.expanduser('~/Library/Application Support/BossClaw')
+if sh:
+    # 用 /bin/sh 显式启动：extraResources 拷贝后不保证保留可执行位
+    cfg = {'mcpServers': {'bossclaw': {'command': '/bin/sh', 'args': [sh], 'env': {'BOSSCLAW_USERDATA': userdata}}}}
+else:
+    entry = os.path.join(os.path.dirname(os.path.realpath(self_path)), 'mcp', 'bossclaw-mcp', 'bin', 'bossclaw-mcp.mjs')
+    cfg = {'mcpServers': {'bossclaw': {'command': shutil.which('node') or 'node', 'args': [entry], 'env': {'BOSSCLAW_USERDATA': userdata}}}}
+print(json.dumps(cfg, ensure_ascii=False, indent=2))
+PY
+    ;;
+  *) sed -n '2,20p' "$0" | sed 's/^# \{0,1\}//' ;;
 esac
