@@ -54,6 +54,9 @@ const SUITES = [
   'collect-watch-regression.mjs',
   'single-identity-regression.mjs',
   'ext-reply-contract.mjs',
+  // 插件模式：界面在插件、评分/出题在主程序（谁把模型调用搬回插件就红）
+  'ext-plugin-mode-contract.mjs',
+  'ext-extension-suites.mjs',
   'control-confirm-audit-regression.mjs', // 第23轮：控制桥「显式确认 + 审计」
   'e2e-chain-mock.mjs',                   // 第23轮：全链路 E2E（夹具浏览器层，真 runtime+真守卫）
   // 缺陷 D-2/D-3/D-4：登录三态映射 + 守卫退避（10 分钟不重试，避免 15s 心跳刷屏）

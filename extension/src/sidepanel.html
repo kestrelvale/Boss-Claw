@@ -151,6 +151,38 @@
     <div id="reconResult" style="margin-top:8px"></div>
   </section>
 
+  <section id="bmSection">
+    <h2>插件模式 · 连 BossClaw（评分/招呼语/回复/面试都在主程序）</h2>
+    <div class="row"><span id="bmStatus" class="muted">未连接</span><span class="sp"></span>
+      <button id="bmSettings">连接设置</button></div>
+    <div class="row">
+      <button id="bmPull">拉取队列</button>
+      <button id="bmCollect" class="primary">采集本页岗位 → 交给 BossClaw</button>
+      <button id="bmRefresh">刷新状态</button>
+    </div>
+    <div id="bmHint" class="hint"></div>
+    <div id="bmQueue" style="margin-top:6px"></div>
+  </section>
+
+  <section>
+    <h2>回复当前会话（AI 在主程序）</h2>
+    <div class="row"><button id="bmReplyBtn">读会话并生成回复</button><button id="bmReplySend" class="primary">发送草稿</button></div>
+    <textarea id="bmReply" placeholder="生成的回复草稿会出现在这里，可改完再发"></textarea>
+  </section>
+
+  <section>
+    <h2>模拟面试（出题与评分在 BossClaw）</h2>
+    <div class="row"><label class="l">岗位</label><input id="bmIvTitle" type="text" placeholder="如：AI 产品经理"></div>
+    <div class="row"><label class="l">难度</label>
+      <select id="bmDiff"><option value="basic">基础</option><option value="standard" selected>标准</option><option value="stress">压力</option></select>
+      <button id="bmIvStart" class="primary">按 JD 出题</button></div>
+    <textarea id="bmJd" placeholder="把岗位 JD 粘到这里（面试按 JD 出题，没 JD 不出题）"></textarea>
+    <div id="bmQuestion" style="margin:8px 0;font-weight:600"></div>
+    <textarea id="bmAnswer" placeholder="你的回答（面试官会追问口径与数字）"></textarea>
+    <div class="row"><button id="bmIvNext" class="primary">提交回答 / 下一题</button><button id="bmIvFinish">结束并出报告</button></div>
+    <div id="bmReport" class="hint"></div>
+  </section>
+
   <section>
     <h2>巡检（F-06）与执行</h2>
     <div id="patrolInfo" class="hint"></div>
@@ -178,5 +210,7 @@
 <script src="dashboard-page.js"></script>
 <script src="popup.js"></script>
 <script src="sidepanel-extras.js"></script>
+<script src="bridge.js"></script>
+<script src="bridge-mode.js"></script>
 </body>
 </html>

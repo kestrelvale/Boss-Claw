@@ -14,6 +14,7 @@ import { useRuntimeLogsStore } from '@/store/useRuntimeLogsStore';
 import { generateReply } from '@/lib/bossclaw/greetings';
 import { useScheduleStore } from '@/store/useScheduleStore';
 import { useAutoChatStore } from '@/store/useAutoChatStore';
+import { useMockInterviewStore } from '@/store/useMockInterviewStore';
 import { writeLocalBackup, restoreFromLocalBackup } from '@/lib/localBackup';
 import { electronApi } from '@/lib/electronApi';
 import { PLATFORM_IDS, platformEnabled, type JobPlatform } from '@/lib/bossclaw/platforms';
@@ -125,6 +126,33 @@ function maskKey(key?: string): string | null {
 }
 
 /** 实时状态快照（把内存里的 store 汇总成一个可 JSON 序列化的对象） */
+/**
+ * 插件模式的面试快照：只回「当前一题 + 进度 + 报告」，插件端不需要知道会话内部结构。
+ * 出题、追问、评分全部在主程序（mockInterviewEngine），插件只负责显示与收集答案。
+ */
+function mockSessionSnapshot(prefix: string) {
+  const s = useMockInterviewStore.getState();
+  const sess = s.session;
+  if (!sess) return { applied: false, message: s.error || '没有进行中的模拟面试' };
+  const q = sess.questions.find((x) => x.id === sess.currentQuestionId) || null;
+  const done = sess.status === 'finished' || Boolean(sess.report);
+  const idx = Math.min(sess.attempts.length + 1, sess.questions.length || 1);
+  return {
+    applied: true,
+    message: done ? `${prefix}：本场已结束，报告已生成` : `${prefix}：第 ${idx}/${sess.questions.length} 题`,
+    next: {
+      sessionId: sess.id,
+      status: sess.status,
+      phase: sess.phase,
+      total: sess.questions.length,
+      answered: sess.attempts.length,
+      question: q ? { id: q.id, text: q.text, category: q.category, kind: q.kind, phase: q.phase } : null,
+      report: sess.report ?? null,
+      error: s.error || '',
+    },
+  };
+}
+
 function snapshotState(): Record<string, unknown> {
   const app = useAppStore.getState();
   const cfg = useSettingsStore.getState().config;
@@ -402,6 +430,59 @@ const handlers: Record<string, Handler> = {
       message: reply.outcome === 'hr_rejected' ? 'HR 已明确拒绝，不自动回复' : '已生成回复',
       next: { text: reply.text || '', outcome: reply.outcome, sendResume: Boolean(reply.sendResume), method: reply.method },
     };
+  },
+  // ===== 插件模式：评分 + 模拟面试（插件只做界面与页面动作，模型调用与出题都在主程序）=====
+  extScore: async ({ job, resumeText }) => {
+    if (!job || typeof job !== 'object') return { applied: false, message: '缺少岗位对象 job（含 title/company/salary/description）' };
+    const cfg = useSettingsStore.getState().config;
+    const data = useDataStore.getState();
+    const out = await analyzeJob(
+      job as JobMeta,
+      data.profile,
+      resumeText !== undefined ? String(resumeText) : data.resumeText,
+      cfg,
+      cfg.model
+    );
+    // 能在队列里找到同一个岗位就顺手把分数写回去，插件那边刷新就能看到
+    const jobId = String((job as any).jobId ?? (job as any).id ?? '');
+    const url = String((job as any).url ?? '');
+    const hit = useDataStore.getState().pending.find((p) => {
+      const pid = p.job?.jobId ? String(p.job.jobId) : '';
+      const purl = p.job?.url ? String(p.job.url) : '';
+      return (jobId && pid === jobId) || (url && purl === url);
+    });
+    const score = Number((out as any)?.score ?? NaN);
+    if (hit && Number.isFinite(score)) {
+      // 分数挂在 analysis 上（JobAnalysis），不是 PendingItem 的顶层字段
+      useDataStore.getState().updatePending(hit.id, { analysis: out as never });
+    }
+    return { applied: true, message: 'AI 岗位评分完成', next: out };
+  },
+  extInterviewStart: async ({ jobTitle, company, jdText, jobId, role, difficulty }) => {
+    const jd = String(jdText ?? '').trim();
+    if (!jd) return { applied: false, message: '缺少 JD 原文（jdText）——模拟面试必须按 JD 出题' };
+    useMockInterviewStore.getState().newDraft({
+      jobId: jobId ? String(jobId) : null,
+      jobTitle: String(jobTitle ?? ''),
+      company: String(company ?? ''),
+      jdText: jd,
+    });
+    if (role) useMockInterviewStore.getState().updateConfig({ role } as never);
+    if (difficulty) useMockInterviewStore.getState().updateConfig({ difficulty } as never);
+    await useMockInterviewStore.getState().startInterview();
+    return mockSessionSnapshot('已出题');
+  },
+  extInterviewAnswer: async ({ answer }) => {
+    const text = String(answer ?? '').trim();
+    if (!text) return { applied: false, message: '回答不能为空' };
+    if (!useMockInterviewStore.getState().session) return { applied: false, message: '没有进行中的模拟面试，先调用 extInterviewStart' };
+    await useMockInterviewStore.getState().submitAnswer(text);
+    return mockSessionSnapshot('已记录回答');
+  },
+  extInterviewFinish: async () => {
+    if (!useMockInterviewStore.getState().session) return { applied: false, message: '没有进行中的模拟面试' };
+    await useMockInterviewStore.getState().finishInterview();
+    return mockSessionSnapshot('已出报告');
   },
   dataPendingUpdate: ({ id, patch }) => {
     const pid = String(id ?? '');

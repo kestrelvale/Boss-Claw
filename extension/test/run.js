@@ -900,7 +900,7 @@ check("manifest 不申请 tabs 权限（用不到就别要）", !(manifest.permi
     const bg = fs.readFileSync(path.join(SRC, "background.js"), "utf8");
 
     check("侧边栏：manifest 声明 side_panel 指向它",
-      manifest.side_panel && manifest.side_panel.default_path === "src/bridge-panel.html", JSON.stringify(manifest.side_panel));
+      manifest.side_panel && manifest.side_panel.default_path === "src/sidepanel.html", JSON.stringify(manifest.side_panel));
     check("侧边栏：有 sidePanel 权限", (manifest.permissions || []).indexOf("sidePanel") !== -1, (manifest.permissions || []).join(","));
     check("侧边栏：不再弹 popup", !manifest.action || !manifest.action.default_popup, JSON.stringify(manifest.action));
     check("侧边栏：点图标直接开面板", /setPanelBehavior\(\{\s*openPanelOnActionClick:\s*true/.test(bg));

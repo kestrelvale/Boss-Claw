@@ -27,6 +27,26 @@
 | 回复当前会话 | 读出 HR 最后一条消息 | `extReply` 用同一套生成入口写回复 |
 | 执行一轮 | 按当前页面类型选采集或回复 | 同上 |
 
+
+## 插件模式（整体操作在插件里完成，评分/出题在 BossClaw）
+
+侧边栏从上到下三块：
+
+1. **插件模式 · 连 BossClaw** —— 显示连接状态与版本；「采集本页岗位」把当前页岗位逐条交给 BossClaw 队列（id 前缀 `ext_`，不与应用内岗位撞号），「拉取队列」把队列拉回来，每条可「生成招呼语」（走主程序 `extScore`）与「发送」（走页面输入框）。
+2. **回复当前会话** —— 读当前会话最近消息，把 HR 原话交给主程序 `extReply` 生成回复，草稿可改再发。
+3. **模拟面试** —— 粘 JD、选难度，「按 JD 出题」调 `extInterviewStart`；作答提交调 `extInterviewAnswer`；结束调 `extInterviewFinish` 拿报告。题干、追问、评分、报告全部由 BossClaw 生成，插件只负责显示与作答。
+
+模型 API Key、提示词、记忆召回、面试会话状态都留在 BossClaw；插件只持有本机控制桥令牌。
+
+自检：
+
+```bash
+cd extension
+node test/run.js               # 253 项内核
+node test/bridge-selftest.mjs  # 13 项：连接页 ↔ 控制桥
+node test/bridge-mode-selftest.mjs  # 20 项：插件模式整体操作区
+```
+
 ## 边界
 
 - 插件不发第一句给陌生会话、不连续追发、不做批量；判断都在主程序。

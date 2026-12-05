@@ -90,14 +90,37 @@
 
   // 评分一次最多 5 个：模型调用要花钱也要时间，一页 30 个岗位一次打完既慢又难查错。
   const SCORE_BATCH = 5;
+  // 插件模式下评分走 BossClaw（模型 Key 在那边）；没连桥才回落本机模型
+  async function bridgeScore(j) {
+    const B = globalThis.BossClawBridge;
+    if (!B) return null;
+    const c = await B.load();
+    if (!c.token) return null;
+    const r = await B.action("extScore", {
+      job: { jobId: j.id, title: j.title, company: j.company, salary: j.salary, location: j.area, url: j.url, jdText: j.text || "" },
+    });
+    if (!r || r.ok === false) throw new Error((r && (r.error || r.message)) || "控制桥评分失败");
+    const out = (r.next && (r.next.next || r.next)) || {};
+    return {
+      score: typeof out.score === "number" ? out.score : null,
+      verdict: out.fitLevel || out.decision || "",
+      reason: out.reason || "",
+      trace: [],
+      gaps: out.gaps || [],
+      must_have: out.matchedEvidence || [],
+    };
+  }
+
   async function doScore() {
     const hint = $("jobsHint");
     const I2 = globalThis.JobPilotInterview;
     const J2 = globalThis.JobPilotJobs;
     if (!I2 || !J2) { hint.textContent = "评分模块没加载"; return; }
     const cfg = await S.loadConfig();
-    if (!cfg.model || !cfg.model.apiKey) {
-      hint.textContent = "还没填模型 API Key —— 去「模拟面试」页底部填，存在本机";
+    const bcfg = globalThis.BossClawBridge ? await globalThis.BossClawBridge.load() : null;
+    const viaBridge = Boolean(bcfg && bcfg.token);
+    if (!viaBridge && (!cfg.model || !cfg.model.apiKey)) {
+      hint.textContent = "还没连 BossClaw，也没填模型 API Key —— 二选一：连上 BossClaw（插件模式）或在本机填 Key";
       return;
     }
     const list = await S.listJobs();
@@ -109,8 +132,9 @@
       const j = todo[i];
       hint.textContent = "评分中 " + (i + 1) + "/" + todo.length + "：" + (j.title || j.id);
       try {
-        const raw = await I2.chat(cfg.model, J2.buildScoreMessages(j, cfg.profile, cfg.resumeText), { jsonMode: true });
-        const norm = J2.normalizeScore(J2.parseJson(raw), j, cfg.resumeText);
+        const norm = viaBridge
+          ? await bridgeScore(j)
+          : J2.normalizeScore(J2.parseJson(await I2.chat(cfg.model, J2.buildScoreMessages(j, cfg.profile, cfg.resumeText), { jsonMode: true })), j, cfg.resumeText);
         await S.setJobScore(j.id, norm);
         if (typeof norm.score === "number") done++;
         else failed++;

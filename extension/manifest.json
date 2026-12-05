@@ -38,7 +38,7 @@
     }
   ],
   "side_panel": {
-    "default_path": "src/bridge-panel.html"
+    "default_path": "src/sidepanel.html"
   },
   "action": {
     "default_title": "BossClaw 桥（点一下开侧边栏）",
