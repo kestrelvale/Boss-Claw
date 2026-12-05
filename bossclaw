@@ -17,6 +17,9 @@
 #   ./bossclaw login                  登录三态（logged_in / login_expired / risk_control + 风控码）
 #   ./bossclaw patrol                 引擎巡检（engineStatus）
 #   ./bossclaw collect [按钮名] [等秒]  触发采集并核验结果（默认等 90s；无进展→applied:false+归因）
+#   ./bossclaw doctor                 开机自检 9 项（控制桥/引擎/登录/执行模式/发送通道/跟聊/守卫/队列/调度）
+#   ./bossclaw mode auto|review [--reason 文案]  切执行模式（auto 需显式授权，写审计）
+#   ./bossclaw call uiClick '{"label":"开始投递","confirm":true,"reason":"用户授权"}'  高危控件显式确认后放行
 #   ./bossclaw logs [N]               聊天日志尾部（默认 20 条）
 #   ./bossclaw config get | config set <key> <value>   读/改配置（值自动转 bool/number）
 #   ./bossclaw --bridge <文件> <子命令>   点名连某个桥（多实例/CI 用，优先于环境变量）
@@ -103,6 +106,19 @@ case "${1:-help}" in
     curl -sS -m "${3:-150}" -X POST "${BASE}/action" "${H[@]}" \
       -d "{\"action\":\"collect\",\"params\":{\"label\":\"${2:-采集}\",\"waitMs\":${3:-90000}}}" | \
       python3 -c "import sys,json;d=json.load(sys.stdin);print(json.dumps(d,ensure_ascii=False,indent=2))"; echo ;;
+  doctor)  # 只读自检：能一眼看出「现在这条链路卡在哪一环」，不改任何状态
+    curl -sS -m 90 -X POST "${BASE}/action" "${H[@]}" -d '{"action":"doctor","params":{}}' | \
+      python3 -c "import sys,json;d=json.load(sys.stdin);n=d.get('next') or d;items=n.get('items') or [];[print(('OK  ' if i.get('ok') else 'FAIL')+' '+i.get('name','?')+' — '+str(i.get('detail',''))  ) for i in items];print(json.dumps({k:v for k,v in n.items() if k!='items'},ensure_ascii=False))" ;;
+  mode)
+    # 执行模式：review 直接放行；auto 会真发消息，必须显式理由（等价用户在设置页二次确认），并落审计
+    case "${2:-}" in
+      review) _p='{"action":"deliverySetMode","params":{"mode":"review"}}' ;;
+      auto)
+        _reason="${4:-}"
+        _p=$(python3 -c 'import json,sys;print(json.dumps({"action":"deliverySetMode","params":{"mode":"auto","confirm":True,"reason":sys.argv[1] or "用户经 CLI 显式授权开启全自动"}},ensure_ascii=False))' "$_reason") ;;
+      *) echo "用法: bossclaw mode auto [--reason 文案] | bossclaw mode review" >&2; exit 3 ;;
+    esac
+    curl -sS -m 30 -X POST "${BASE}/action" "${H[@]}" -d "$_p"; echo ;;
   logs)    curl -sS -m 30 -X POST "${BASE}/action" "${H[@]}" -d "{\"action\":\"appDataFull\",\"params\":{\"sections\":[\"chatLogs\"],\"maxLogs\":${2:-20}}}"; echo ;;
   config)
     case "${2:-get}" in

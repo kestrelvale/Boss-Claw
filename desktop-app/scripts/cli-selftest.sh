@@ -34,6 +34,13 @@ ck "mcp-config 输出 mcpServers" '"mcpServers"'           "$(./bossclaw mcp-con
 ck "mcp-config 指向启动器"       'bossclaw-mcp.sh'        "$(./bossclaw mcp-config)"
 ck "mcp-config 带 BOSSCLAW_USERDATA" 'BOSSCLAW_USERDATA' "$(./bossclaw mcp-config)"
 ck "mcp-config 是合法 JSON"      '"command"'              "$(./bossclaw mcp-config | python3 -c 'import json,sys;print(json.dumps(json.load(sys.stdin)))' 2>/dev/null)"
+# 第23轮：doctor / mode（放开控制桥后新增的两个子命令）
+ck "doctor 打 doctor 动作"     '"action": "doctor"'        "$(./bossclaw doctor)"
+ck "mode review 不打 confirm"  '"mode":"review"'          "$(./bossclaw mode review)"
+out_auto="$(./bossclaw mode auto --reason '自检显式授权')"
+ck "mode auto 带 confirm"      '"confirm":true'           "$out_auto"
+ck "mode auto 带 reason"       '自检显式授权'               "$out_auto"
+./bossclaw mode bogus 2>/dev/null; [ $? -eq 3 ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "  ✗ mode 非法值应退 3"; }
 ./bossclaw deliver 2>/dev/null; [ $? -eq 3 ] && pass=$((pass+1)) || { fail=$((fail+1)); echo "  ✗ 缺参数应退 3"; }
 # .env 快路径：与 info 文件等价
 printf 'BOSSCLAW_CONTROL_PORT=%s\nBOSSCLAW_CONTROL_TOKEN=%s\n' "$(python3 -c "import json,sys;print(json.load(open(sys.argv[1]))['port'])" "$INFO")" "mock-token" > "$INFO.env"

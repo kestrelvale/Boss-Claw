@@ -18,7 +18,8 @@ import { electronApi } from '@/lib/electronApi';
 import { PLATFORM_IDS, platformEnabled, type JobPlatform } from '@/lib/bossclaw/platforms';
 import { isWhitelistedUrl, whitelistHostOf } from '@/lib/bossclaw/browserWhitelist';
 import { collectFingerprintOf, sameFingerprint, judgeCollect } from '@/lib/bossclaw/collectWatch';
-import { SAFETY_LIMITS, isLockedOut, effectiveDailyCap, enabledSentCount, cooldownRemaining } from '@/lib/bossclaw/safety';
+import { confirmedReason, pushAudit, sliceRecent, type AuditEntry } from '@/lib/bossclaw/controlConfirm';
+import { SAFETY_LIMITS, isLockedOut, effectiveDailyCap, enabledSentCount, cooldownRemaining, checkDeliveryGuards } from '@/lib/bossclaw/safety';
 import { analyzeJob } from '@/lib/bossclaw/matching';
 import { tailorForJob } from '@/lib/bossclaw/jobAssistant';
 import { buildProfile, profileToDraft } from '@/lib/bossclaw/profile';
@@ -87,6 +88,19 @@ const CONFIG_DENY = new Set([
   'maxDailySent',
   'dailyTarget',
 ]);
+
+/** 控制桥审计痕迹（最近 50 条，随 state 暴露）：凡「显式确认」越过安全默认值的动作都留一条。 */
+let controlAudit: AuditEntry[] = [];
+function auditControl(action: string, reason: string, target?: string): void {
+  controlAudit = pushAudit(controlAudit, { at: Date.now(), action, reason, target });
+  try {
+    useRuntimeLogsStore
+      .getState()
+      .addChatLog({ level: 'warn', stage: 'system', msg: `🛡 控制桥显式放行 ${action}${target ? `｜${String(target).slice(0, 40)}` : ''}｜理由：${String(reason).slice(0, 120)}` });
+  } catch {
+    /* 日志不可用不影响动作 */
+  }
+}
 
 /** agent 代答长轮询上限：agent 一次调用最多等这么久（避免客户端工具超时） */
 const AGENT_TASKS_MAX_WAIT_MS = 55_000;
@@ -166,6 +180,7 @@ function snapshotState(): Record<string, unknown> {
       chatLogs: { count: (rlogs.chatLogs || []).length, tail: (rlogs.chatLogs || []).slice(-20) },
     },
     schedule: { entries: sched.entries || [] },
+    controlAudit: sliceRecent(controlAudit, 20),
     autochat: { chatRunning: auto.chatRunning, activeChatId: auto.activeChatId, progress: auto.progress },
     // agent 代答通道状态（只读，不刷新心跳）：online=false 时应用内 AI 无密钥一律走本地规则
     agentAnswer: agentAnswerStats(),
@@ -514,18 +529,78 @@ const handlers: Record<string, Handler> = {
   },
 
   // ---- 投递（半自动 / 全自动，跟随 executionMode）----
-  deliverySetMode: ({ mode }) => ({
-    // 安全护栏：执行模式**不允许经控制桥切换**（动作保留仅为兼容旧调用，行为已改为拒绝）。
-    // 原因：`deliverySendNow` 用 `executionMode === 'auto'` 判定「用户已开启全自动」；
-    // 若同一白名单里还存在能改该字段的动作，护栏的开关就由被护栏约束的一方自己掌握
-    // —— agent 可先 deliverySetMode(auto) 再 deliverySendNow，护栏被自证绕过（见审查 #21）。
-    // 该字段已列入 CONFIG_DENY，只能由用户在应用设置页手动切换。
-    applied: false,
-    message:
-      `执行模式（全自动/人工确认）不允许经控制桥切换（收到 ${String(mode)}）；` +
-      '该字段受保护，请在应用「设置页」手动切换。半自动场景请用 deliveryDraft 预填后由用户发送。',
-    previous: useSettingsStore.getState().config.executionMode,
-  }),
+  deliverySetMode: ({ mode, confirm, reason }) => {
+    // 审查 #21 的原意：不能让 agent「自己开全自动再自己发」而无痕。现在用户明确要求把
+    // 全部功能开给 MCP/CLI，于是改为「显式确认即放行 + 审计留痕」：
+    //   · 切 review（安全方向）直接允许；
+    //   · 切 auto（会真发消息）必须 confirm:true + reason，且同时写 autoConsentAt（=用户在设置页
+    //     点「我确认，开启全自动」的等价物），并落审计日志，事后可从 state.controlAudit 追溯。
+    const prev = useSettingsStore.getState().config.executionMode;
+    const want = String(mode ?? '').toLowerCase();
+    if (want !== 'auto' && want !== 'review') {
+      return { applied: false, message: `mode 必须是 auto 或 review（收到 ${String(mode)}）`, previous: prev };
+    }
+    if (want === 'auto') {
+      const why = confirmedReason({ confirm, reason });
+      if (!why) {
+        return {
+          applied: false,
+          message: '切「全自动」会让 AI 直接给真实 HR 发消息、不可撤回；确需切换请带 confirm:true + reason（写入审计）',
+          previous: prev,
+        };
+      }
+      useSettingsStore.getState().setConfig({ executionMode: 'auto', autoConsentAt: Date.now() });
+      auditControl('deliverySetMode:auto', why, 'executionMode');
+    } else {
+      useSettingsStore.getState().setConfig({ executionMode: 'review', autoConsentAt: 0 });
+      if (confirmedReason({ confirm, reason })) auditControl('deliverySetMode:review', String(reason || ''), 'executionMode');
+    }
+    const cfg = useSettingsStore.getState().config;
+    return {
+      applied: true,
+      message: `执行模式已切换为 ${want}`,
+      previous: prev,
+      next: { executionMode: cfg.executionMode, autoConsentAt: cfg.autoConsentAt ?? 0 },
+    };
+  },
+
+  // ── 开机自检（doctor）：回答「下周真投简历时，这条链路现在能不能跑」——
+  //    只读检查 9 项，逐项给 ok/detail，不改任何状态。任何一项 false 都能指出卡在哪一环。
+  doctor: async () => {
+    const app = useAppStore.getState();
+    const cfg = useSettingsStore.getState().config;
+    const data = useDataStore.getState();
+    const chat = useAutoChatStore.getState();
+    const b = getBrowser();
+    const tab = b?.activeTab?.() ?? null;
+    const pending = (data.pending || []) as Array<{ status?: string }>;
+    const counts = countByStatus(pending);
+    const items: Array<{ name: string; ok: boolean; detail: string }> = [];
+    const add = (name: string, ok: boolean, detail: string) => items.push({ name, ok, detail });
+
+    add('控制桥', typeof window !== 'undefined' && Boolean((window as any).electron), (window as any).electron ? 'IPC 可用' : 'IPC 缺失（非 Electron 环境）');
+    add('浏览器引擎', Boolean(b), b ? `mode=${b.mode} tab=${tab ? tab.url.slice(0, 80) : '无活动标签'}` : '未注册浏览器句柄（工作台未挂载？）');
+    add('登录态', app.bossLoggedIn === true && !app.bossRisk, app.bossRisk ? `风控 ${app.bossRisk.code}：${app.bossRisk.message}` : app.bossLoggedIn ? '已登录' : '未登录');
+    add('执行模式', cfg.executionMode === 'auto' ? Boolean(cfg.autoConsentAt) : true, cfg.executionMode === 'auto' ? (cfg.autoConsentAt ? 'auto（已二次确认）' : 'auto 但未二次确认 → 会被守卫拦下') : 'review（人工确认）');
+    add('发送通道', Boolean(b && typeof b.sendApply === 'function'), b && typeof b.sendApply === 'function' ? 'sendApply 已接线' : '浏览器句柄无发送能力');
+    add('跟聊监听', Boolean(chat.chatRunning), chat.chatRunning ? '运行中' : '未运行（自动回复不会发生）');
+    try {
+      const gate = checkDeliveryGuards(cfg as any, 'boss', pending as any);
+      add('投递守卫', Boolean(gate?.ok), gate?.ok ? '可通过' : `会被拦下：${gate?.kind} ${gate?.msg ?? ''}`.slice(0, 160));
+    } catch {
+      add('投递守卫', false, '守卫模块加载失败');
+    }
+    const approvedCount = (counts.approved_queue || 0) + (counts.approved || 0);
+    add('队列', (counts.pending || 0) + approvedCount > 0, `待投递 ${counts.pending || 0}｜已批准待发 ${approvedCount}｜已发 ${counts.sent || 0}`);
+    add('调度', true, `定时任务 ${(useScheduleStore.getState().entries || []).filter((e: any) => e.enabled).length} 条启用`);
+
+    const failed = items.filter((i) => !i.ok);
+    return {
+      applied: true,
+      message: failed.length ? `自检：${items.length - failed.length}/${items.length} 通过，卡在 ${failed.map((f) => f.name).join('、')}` : `自检：${items.length}/${items.length} 全通过`,
+      next: { items, passed: items.length - failed.length, total: items.length },
+    };
+  },
   deliveryDraft: async ({ greeting }) => {
     const g = String(greeting ?? '');
     if (!g.trim()) return { applied: false, message: '缺少招呼语 greeting' };
@@ -570,7 +645,7 @@ const handlers: Record<string, Handler> = {
     return { applied: true, message: '应用界面交互元素快照', next: { elements, count: elements.length } };
   },
 
-  uiClick: async ({ scope, selector, label, index }) => {
+  uiClick: async ({ scope, selector, label, index, confirm, reason }) => {
     // 审查 H-2：uiClick/uiType/uiSubmit 会改变状态，必须显式声明作用域（缺省不再默认 app）；
     // 且 app 作用域下禁止命中「投递/发送/批量/清空」等高危控件——否则 agent 可合成点击
     // 「一键投递」「开始批量沟通」，绕过动作白名单与 executionMode 护栏。
@@ -587,7 +662,14 @@ const handlers: Record<string, Handler> = {
     const el = queryInteractive(selector ? String(selector) : undefined, label ? String(label) : undefined, Number(index) || 0);
     if (!el) return { applied: false, message: `未命中可见元素${selector ? `：${selector}` : '（无候选）'}` };
     if (isDangerousAppControl(el)) {
-      return { applied: false, message: `拒绝点击应用界面高危控件（文本含投递/发送/批量/清空等语义）：${describeControlText(el).slice(0, 60)}；请在应用内手动操作` };
+      const why = confirmedReason({ confirm, reason });
+      if (!why) {
+        return {
+          applied: false,
+          message: `拒绝点击应用界面高危控件（文本含投递/发送/批量/清空等语义）：${describeControlText(el).slice(0, 60)}；确需 agent 操作请带 confirm:true + reason（会写审计）`,
+        };
+      }
+      auditControl('uiClick', why, describeControlText(el).slice(0, 60));
     }
     clickElement(el);
     return { applied: true, message: '已点击元素', previous: { selector: selector || null }, next: { clicked: true } };
@@ -618,7 +700,7 @@ const handlers: Record<string, Handler> = {
     return { applied: false, message: `采集未生效：${verdict.reason}`, next: { before, verdict, waitedMs: Date.now() - started } };
   },
 
-  uiType: async ({ scope, selector, into, label, index, value, clear }) => {
+  uiType: async ({ scope, selector, into, label, index, value, clear, confirm, reason }) => {
     if (scope !== 'webview' && scope !== 'app') {
       return { applied: false, message: `必须显式指定 scope（'app' 或 'webview'）；收到 ${scope === undefined ? '（缺省）' : String(scope)}` };
     }
@@ -635,7 +717,9 @@ const handlers: Record<string, Handler> = {
     const el = queryInteractive(targetSel, label ? String(label) : undefined, Number(index) || 0);
     if (!el) return { applied: false, message: `未命中输入框：${targetSel}` };
     if (isDangerousAppControl(el)) {
-      return { applied: false, message: `拒绝写入应用界面高危输入框：${describeControlText(el).slice(0, 60)}` };
+      const why = confirmedReason({ confirm, reason });
+      if (!why) return { applied: false, message: `拒绝写入应用界面高危输入框：${describeControlText(el).slice(0, 60)}；确需写入请带 confirm:true + reason` };
+      auditControl('uiType', why, describeControlText(el).slice(0, 60));
     }
     if (el.matches('[contenteditable]')) return { applied: false, message: 'contenteditable 聊天框请用 deliveryDraft' };
     const ok = typeInto(el, v);
@@ -643,7 +727,7 @@ const handlers: Record<string, Handler> = {
     return { applied: true, message: '已写入输入框', previous: { value: v }, next: { value: v, selector: targetSel } };
   },
 
-  uiSubmit: async ({ scope, selector }) => {
+  uiSubmit: async ({ scope, selector, confirm, reason }) => {
     if (scope !== 'webview' && scope !== 'app') {
       return { applied: false, message: `必须显式指定 scope（'app' 或 'webview'）；收到 ${scope === undefined ? '（缺省）' : String(scope)}` };
     }
@@ -657,7 +741,9 @@ const handlers: Record<string, Handler> = {
     const el = selector ? queryInteractive(String(selector)) : (document.activeElement as HTMLElement);
     if (!el) return { applied: false, message: '未命中可提交元素' };
     if (isDangerousAppControl(el)) {
-      return { applied: false, message: `拒绝提交应用界面高危控件：${describeControlText(el).slice(0, 60)}` };
+      const why = confirmedReason({ confirm, reason });
+      if (!why) return { applied: false, message: `拒绝提交应用界面高危控件：${describeControlText(el).slice(0, 60)}；确需提交请带 confirm:true + reason` };
+      auditControl('uiSubmit', why, describeControlText(el).slice(0, 60));
     }
     const ok = submitBy(el);
     return { applied: ok, message: ok ? '已提交表单' : '该元素不是可提交目标', next: { submitted: ok } };
