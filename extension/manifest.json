@@ -1,0 +1,56 @@
+{
+  "manifest_version": 3,
+  "name": "BossClaw 桥 · BOSS 直聘执行器",
+  "version": "0.2.0",
+  "description": "在你自己的浏览器里执行 BossClaw 的采集/投递/回复：不另开浏览器、不伪造指纹，登录态就是你本人那份。",
+  "permissions": [
+    "storage",
+    "alarms",
+    "sidePanel"
+  ],
+  "host_permissions": [
+    "https://www.zhipin.com/*",
+    "http://127.0.0.1/*",
+    "http://localhost/*"
+  ],
+  "background": {
+    "service_worker": "src/background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://www.zhipin.com/*"
+      ],
+      "js": [
+        "src/guard.js",
+        "src/reply.js",
+        "src/dom.js",
+        "src/storage.js",
+        "src/company.js",
+        "src/reconcile.js",
+        "src/probe.js",
+        "src/resume.js",
+        "src/jobs.js",
+        "src/content.js",
+        "src/bridge-exec.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ],
+  "side_panel": {
+    "default_path": "src/bridge-panel.html"
+  },
+  "action": {
+    "default_title": "BossClaw 桥（点一下开侧边栏）",
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    }
+  },
+  "icons": {
+    "16": "icons/icon16.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  }
+}

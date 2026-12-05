@@ -1,0 +1,182 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>JobPilot 侧边栏</title>
+<style>
+  :root { color-scheme: light; --fg:#1a1a1a; --mute:#777; --line:#e5e5e5; --accent:#0a7cff; --bg:#fbfbfc; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:13px/1.55 -apple-system,"PingFang SC","Microsoft YaHei",sans-serif; color:var(--fg); background:var(--bg); }
+  header { position:sticky; top:0; z-index:2; background:#fff; padding:10px 12px; border-bottom:1px solid var(--line);
+           display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
+  header h1 { font-size:14px; margin:0; font-weight:600; }
+  header .sp { flex:1; }
+  main { padding:12px; }
+  section { background:#fff; border:1px solid var(--line); border-radius:10px; padding:11px 12px; margin-bottom:10px; }
+  section h2 { font-size:12px; margin:0 0 8px; color:var(--mute); font-weight:600; letter-spacing:.02em; }
+  .row { display:flex; align-items:center; gap:6px; margin:5px 0; flex-wrap:wrap; }
+  .row > label.l { flex:0 0 84px; color:#555; font-size:12px; }
+  input[type="text"], input[type="number"], input[type="password"], textarea, select {
+    flex:1; min-width:0; padding:4px 6px; border:1px solid #d8d8de; border-radius:5px; font:inherit; background:#fff; }
+  input[type="number"] { max-width:88px; flex:0 0 auto; }
+  textarea { width:100%; min-height:48px; resize:vertical; }
+  button { font:inherit; padding:4px 10px; border:1px solid #d0d0d8; background:#fafafa; border-radius:6px; cursor:pointer; }
+  button:hover { background:#f0f0f0; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button.danger { color:#c62828; border-color:#e3b3b3; }
+  table { width:100%; border-collapse:collapse; font-size:12px; }
+  th,td { text-align:left; padding:5px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--mute); font-weight:500; }
+  .muted { color:var(--mute); }
+  .hint { color:#888; font-size:11px; margin-top:5px; }
+  .num { font-variant-numeric: tabular-nums; }
+  .ok { color:#128a3a; } .bad { color:#c62828; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(76px,1fr)); gap:6px; }
+  .card { border:1px solid var(--line); border-radius:8px; padding:6px 8px; }
+  .card b { display:block; font-size:17px; font-variant-numeric: tabular-nums; }
+  .card span { color:var(--mute); font-size:11px; }
+  .badge { display:inline-block; padding:1px 6px; border-radius:10px; font-size:11px; }
+  .badge.on { background:#e6f4e7; color:#2f7d32; }
+  .badge.off { background:#eee; color:#777; }
+  .log { max-height:180px; overflow:auto; font-size:11px; }
+  .log div { padding:3px 0; border-bottom:1px solid #f0f0f3; }
+  .log .t { color:#999; }
+  .scroll { overflow-x:auto; }
+  details summary { cursor:pointer; color:#555; font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>JobPilot</h1>
+  <span id="pageState" class="muted"></span>
+  <span class="sp"></span>
+  <span id="stateBadge" class="badge off">已关闭</span>
+  <button id="toggle" class="primary">开启</button>
+  <button id="refresh">刷新</button>
+</header>
+
+<main>
+  <section>
+    <h2>漏斗（F-13）· 只统计已发生的事实</h2>
+    <div id="funnel" class="grid"></div>
+    <p id="funnelNote" class="muted" style="margin:8px 0 0"></p>
+  </section>
+
+  <section>
+    <h2>待办队列（F-11）· 转人工的会话</h2>
+    <div id="queue"></div>
+  </section>
+
+  <section>
+    <h2>职位池 · F-02 采集 / F-03 评分</h2>
+    <div class="row">
+      <button id="collect" class="primary">采集这一页</button>
+      <button id="score">给没分的打分</button>
+      <button id="clearJobs">清空</button>
+    </div>
+    <div id="jobsHint" class="muted hint"></div>
+    <div class="scroll">
+      <table id="jobs">
+        <thead><tr><th>岗位</th><th>公司</th><th>薪资</th><th>分</th><th>结论 / 逐字依据</th></tr></thead>
+        <tbody></tbody>
+      </table>
+    </div>
+    <div class="hint">采集只读当前这一页，不翻页。每条评分理由都要在简历或岗位原文里逐字找到，找不到就不给分。</div>
+  </section>
+
+  <section>
+    <h2>资料与简历（F-01）</h2>
+    <div class="row"><label class="l">姓名</label><input id="name" type="text" placeholder="简历上的名字"></div>
+    <div class="row"><label class="l">年限</label><input id="years" type="text" placeholder="如 5"></div>
+    <div class="row"><label class="l">学历</label><input id="education" type="text" placeholder="如 本科"></div>
+    <div class="row"><label class="l">城市</label><input id="city" type="text" placeholder="如 杭州"></div>
+    <div class="row"><label class="l">方向</label><input id="direction" type="text" placeholder="如 产品经理"></div>
+    <div class="row"><label class="l">期望薪资</label><input id="expected_salary" type="text" placeholder="如 25-30K"></div>
+    <div class="row"><label class="l">到岗</label><input id="available_from" type="text" placeholder="如 一个月内"></div>
+    <div class="row"><label class="l">作品集</label><input id="portfolio_url" type="text" placeholder="https://（可选）"></div>
+    <div class="row">
+      <label class="l">简历原文</label>
+      <input id="resumeFile" type="file" accept=".txt,.md,.docx" style="display:none">
+      <button id="pickFile">选文件</button>
+      <button id="parseResume" class="primary">解析成字段</button>
+    </div>
+    <textarea id="resumeText" placeholder="粘贴简历正文，或选一个 .txt / .docx 文件"></textarea>
+    <div id="parseHint" class="hint">只填空着的字段，你手填的不动。本地解析，不上传；PDF 请另存为 .docx 或直接粘贴正文。</div>
+  </section>
+
+  <section>
+    <h2>招呼语与节流（F-04 / F-05 / F-07）</h2>
+    <div class="row"><label class="l">招呼语</label></div>
+    <textarea id="greet" placeholder="留空用默认模板"></textarea>
+    <div class="row"><label class="l">每日投递</label><input id="max_greet" type="number" min="0" max="100" value="30"><span class="muted">上限 30</span></div>
+    <div class="row"><label class="l">每日回复</label><input id="max_auto" type="number" min="0" max="50" value="10"><span class="muted">硬闸，到量即停</span></div>
+    <div class="row"><label class="l">投递间隔</label><input id="gapMin" type="number" min="5" max="3600"><span class="muted">到</span><input id="gapMax" type="number" min="5" max="3600"><span class="muted">秒</span></div>
+    <div class="row"><label class="l">发送时段</label><input id="winStart" type="text" placeholder="09:00" style="max-width:80px"><span class="muted">到</span><input id="winEnd" type="text" placeholder="17:00" style="max-width:80px"></div>
+    <div class="row"><label class="l">休息日概率</label><input id="dayOff" type="number" min="0" max="100" step="1"><span class="muted">%</span></div>
+    <div id="guardInfo" class="hint"></div>
+  </section>
+
+  <section>
+    <h2>模型（F-03 评分 / F-08 回复 / 模拟面试）</h2>
+    <div class="row"><label class="l">接口地址</label><input id="modelBaseUrl" type="text" placeholder="https://api.deepseek.com"></div>
+    <div class="row"><label class="l">模型名</label><input id="modelName" type="text" placeholder="deepseek-chat"></div>
+    <div class="row"><label class="l">API Key</label><input id="modelApiKey" type="password" placeholder="sk-..."></div>
+    <div id="modelHint" class="hint">只用你自己的 Key，请求直接打到上面的地址。留空时评分与自动回复都不发请求。</div>
+  </section>
+
+  <section>
+    <h2>查公司（F-09）· 只给可复核的链接，不下结论</h2>
+    <div class="row">
+      <input id="companyName" type="text" placeholder="输入公司全名">
+      <button id="lookup">查</button>
+    </div>
+    <div id="companyResult"></div>
+  </section>
+
+  <section>
+    <h2>选择器探针（F-12）</h2>
+    <div class="row">
+      <button id="probe" class="primary">在 BOSS 标签页跑一次</button>
+      <span id="probeHint" class="muted"></span>
+    </div>
+    <div id="probeResult" style="margin-top:8px"></div>
+  </section>
+
+  <section>
+    <h2>投递对账（F-10）</h2>
+    <div class="row">
+      <button id="recon" class="primary">在聊天列表核一次</button>
+      <span id="reconHint" class="muted"></span>
+    </div>
+    <div id="reconResult" style="margin-top:8px"></div>
+  </section>
+
+  <section>
+    <h2>巡检（F-06）与执行</h2>
+    <div id="patrolInfo" class="hint"></div>
+    <div class="row">
+      <button id="save" class="primary">保存</button>
+      <button id="run">立即执行一次</button>
+      <button id="openInterview">模拟面试</button>
+      <span id="saveHint" class="hint"></span>
+    </div>
+  </section>
+
+  <section>
+    <details open>
+      <summary>最近记录</summary>
+      <div id="log" class="log"></div>
+    </details>
+  </section>
+</main>
+
+<script src="storage.js"></script>
+<script src="company.js"></script>
+<script src="resume.js"></script>
+<script src="interview.js"></script>
+<script src="jobs.js"></script>
+<script src="dashboard-page.js"></script>
+<script src="popup.js"></script>
+<script src="sidepanel-extras.js"></script>
+</body>
+</html>

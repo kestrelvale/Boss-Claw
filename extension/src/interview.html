@@ -1,0 +1,87 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>模拟面试 · JobPilot</title>
+<style>
+  :root { color-scheme: light; }
+  body {
+    margin: 0 auto; max-width: 880px; padding: 24px 20px 80px;
+    font: 14px/1.6 -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
+    color: #1a1a1a; background: #fbfbfc;
+  }
+  h1 { font-size: 18px; margin: 0 0 4px; }
+  .sub { color: #888; font-size: 12px; margin-bottom: 18px; }
+  .card { background: #fff; border: 1px solid #e6e6ea; border-radius: 10px; padding: 14px; margin-bottom: 14px; }
+  .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .grid.three { grid-template-columns: 1fr 1fr 1fr; }
+  label { display: block; font-size: 12px; color: #666; margin-bottom: 4px; }
+  input, select, textarea {
+    width: 100%; box-sizing: border-box; padding: 7px 9px; border: 1px solid #d8d8de;
+    border-radius: 6px; font: inherit; background: #fff;
+  }
+  textarea { resize: vertical; min-height: 96px; }
+  button {
+    padding: 7px 14px; border-radius: 7px; border: 1px solid #d0d0d8;
+    background: #fff; font: inherit; cursor: pointer;
+  }
+  button.primary { background: #2f6fed; border-color: #2f6fed; color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .bar { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+  .note { color: #888; font-size: 12px; }
+  .q { border: 1px solid #ececf1; border-radius: 8px; padding: 12px; margin-bottom: 10px; background: #fff; }
+  .q .text { font-weight: 600; margin-bottom: 8px; }
+  .q .tag { font-size: 11px; color: #666; background: #f2f2f6; border-radius: 9px; padding: 1px 7px; margin-left: 6px; }
+  .q .ref { font-size: 11px; color: #8a8a94; margin-top: 6px; }
+  .score { margin-top: 10px; padding: 10px; border-radius: 7px; background: #f7f8fb; font-size: 13px; }
+  .score .n { font-size: 20px; font-weight: 700; margin-right: 8px; }
+  .score .row { margin-top: 6px; }
+  .score .k { color: #666; font-size: 12px; }
+  .err { color: #b3261e; }
+  details summary { cursor: pointer; color: #555; font-size: 12px; }
+</style>
+</head>
+<body>
+  <h1>模拟面试</h1>
+  <div class="sub">按岗位 JD 和你的简历出题，逐题给你打分。模型用的是你自己的 Key，请求直接从这台机器发到你的网关。</div>
+
+  <div class="card">
+    <div class="grid three">
+      <div><label>岗位方向</label><input id="direction" placeholder="如 产品经理"></div>
+      <div><label>面试官</label>
+        <select id="interviewer">
+          <option value="用人经理">用人经理</option>
+          <option value="HR">HR</option>
+          <option value="技术负责人">技术负责人</option>
+        </select>
+      </div>
+      <div><label>题量</label>
+        <select id="count"><option>4</option><option selected>6</option><option>8</option></select>
+      </div>
+    </div>
+    <div style="margin-top:10px"><label>岗位 JD</label><textarea id="jd" placeholder="把 BOSS 上的 JD 原文贴进来"></textarea></div>
+    <div style="margin-top:10px"><label>你的简历（可先用扩展里保存的那份）</label><textarea id="resume" placeholder="贴简历正文，阶段二的深挖题会引用这里的内容"></textarea></div>
+    <div class="bar">
+      <button id="gen" class="primary">出题</button>
+      <button id="probe">按简历深挖</button>
+      <span id="hint" class="note"></span>
+    </div>
+  </div>
+
+  <details class="card">
+    <summary>模型设置（不填则用 DeepSeek 官方）</summary>
+    <div class="grid three" style="margin-top:10px">
+      <div><label>接口地址</label><input id="baseUrl" placeholder="https://api.deepseek.com"></div>
+      <div><label>模型</label><input id="model" placeholder="deepseek-chat"></div>
+      <div><label>API Key</label><input id="apiKey" type="password" placeholder="sk-..."></div>
+    </div>
+    <div class="bar"><button id="saveModel">保存</button><span id="modelHint" class="note"></span></div>
+  </details>
+
+  <div id="questions"></div>
+
+  <script src="storage.js"></script>
+  <script src="interview.js"></script>
+  <script src="interview-page.js"></script>
+</body>
+</html>

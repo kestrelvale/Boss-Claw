@@ -11,6 +11,7 @@ import { useAppStore, NAV_ITEMS } from '@/store/useAppStore';
 import { useSettingsStore } from '@/store/useSettingsStore';
 import { useDataStore } from '@/store/useDataStore';
 import { useRuntimeLogsStore } from '@/store/useRuntimeLogsStore';
+import { generateReply } from '@/lib/bossclaw/greetings';
 import { useScheduleStore } from '@/store/useScheduleStore';
 import { useAutoChatStore } from '@/store/useAutoChatStore';
 import { writeLocalBackup, restoreFromLocalBackup } from '@/lib/localBackup';
@@ -381,6 +382,26 @@ const handlers: Record<string, Handler> = {
     if (!item || typeof item !== 'object') return { applied: false, message: '缺少待沟通岗位对象 item' };
     useDataStore.getState().addPendingItem(item as PendingItem);
     return { applied: true, message: '已加入待沟通岗位' };
+  },
+  // 浏览器扩展（boss-claw/extension）专用：插件负责在当前标签页读会话，
+  // 这里用与跟聊监听完全相同的生成入口，保证「插件执行」和「应用内执行」口径一致。
+  extReply: async ({ hrMessage, jobTitle, history }) => {
+    const text = String(hrMessage ?? '').trim();
+    if (!text) return { applied: false, message: '缺少 HR 最后一条消息（hrMessage）' };
+    const reply = await generateReply({
+      hrMessage: text,
+      chatHistory: Array.isArray(history) ? (history as never) : undefined,
+      jobTitle: String(jobTitle ?? ''),
+      resumeText: useDataStore.getState().resumeText,
+      profile: useDataStore.getState().profile,
+      communicationInfo: useDataStore.getState().communicationInfo,
+      model: useSettingsStore.getState().config.model,
+    });
+    return {
+      applied: true,
+      message: reply.outcome === 'hr_rejected' ? 'HR 已明确拒绝，不自动回复' : '已生成回复',
+      next: { text: reply.text || '', outcome: reply.outcome, sendResume: Boolean(reply.sendResume), method: reply.method },
+    };
   },
   dataPendingUpdate: ({ id, patch }) => {
     const pid = String(id ?? '');

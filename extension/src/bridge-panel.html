@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8" />
+<title>BossClaw 桥</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { font: 13px/1.5 -apple-system, "PingFang SC", system-ui, sans-serif; margin: 0; padding: 12px; background: #fff; color: #1a1a1a; }
+  h1 { font-size: 14px; margin: 0 0 8px; }
+  .row { display: flex; gap: 6px; margin-bottom: 8px; }
+  input { flex: 1; min-width: 0; padding: 5px 7px; border: 1px solid #d9d9d9; border-radius: 6px; font: inherit; }
+  button { padding: 5px 9px; border: 1px solid #d9d9d9; border-radius: 6px; background: #f7f7f7; font: inherit; cursor: pointer; }
+  button.primary { background: #1677ff; border-color: #1677ff; color: #fff; }
+  button:disabled { opacity: .5; cursor: default; }
+  .hint { color: #888; font-size: 12px; margin-bottom: 8px; }
+  .card { border: 1px solid #ececec; border-radius: 8px; padding: 8px; margin-bottom: 8px; }
+  .title { font-weight: 600; }
+  textarea { width: 100%; box-sizing: border-box; min-height: 64px; padding: 6px; border: 1px solid #d9d9d9; border-radius: 6px; font: inherit; }
+  #log { white-space: pre-wrap; font: 12px/1.5 ui-monospace, Menlo, monospace; background: #fafafa; border-radius: 6px; padding: 8px; max-height: 220px; overflow: auto; }
+  .err { color: #cf1322; }
+  .ok { color: #237804; }
+</style>
+</head>
+<body>
+  <h1>BossClaw 桥</h1>
+  <div class="hint">插件只负责在你自己的 BOSS 标签页里读页面/写字；打分、招呼语、回复内容、队列和风控判断都在 BossClaw 里。</div>
+
+  <div class="row"><input id="url" placeholder="控制桥地址" /><button id="save">保存并测试</button></div>
+  <div class="row"><input id="token" placeholder="连接令牌（BossClaw 的 control-bridge.json 里）" type="password" /></div>
+  <div id="conn" class="hint">未连接</div>
+
+  <div class="row"><button id="collect">采集当前页</button><button id="pull">拉取待投递</button></div>
+  <div class="row"><button id="reply" class="primary">回复当前会话</button><button id="once">执行一轮</button></div>
+
+  <div class="card" id="taskCard" hidden>
+    <div class="title" id="taskTitle"></div>
+    <div class="hint" id="taskMeta"></div>
+    <textarea id="draft"></textarea>
+    <div class="row" style="margin-top:6px"><button id="send" class="primary">发送到当前对话</button><span class="hint" id="sendHint"></span></div>
+  </div>
+
+  <div id="log"></div>
+
+  <script src="bridge.js"></script>
+  <script src="bridge-panel.js"></script>
+</body>
+</html>
